@@ -83,7 +83,7 @@ describe('LLM routes forward the selected model and budget', () => {
     const { POST } = await import('@/app/api/llm/topics/route');
 
     const res = await POST(
-      post('/api/llm/topics', { topic: 'Climate', depth: 0, maxDepth: 2, model: 'claude-haiku-5-5', maxTokens: 8000 })
+      post('/api/llm/topics', { topic: 'Climate', depth: 0, maxDepth: 2, model: 'claude-haiku-5-5', maxTokens: 8000, apiKey: 'sk-test' })
     );
     expect(res.status).toBe(200);
     const request = createMock.mock.calls.at(-1)![0];
@@ -96,7 +96,7 @@ describe('LLM routes forward the selected model and budget', () => {
     createMock.mockResolvedValueOnce(textResponse('{"statements":[]}'));
     const { POST } = await import('@/app/api/llm/statements/route');
 
-    const res = await POST(post('/api/llm/statements', { question: 'Why?' }));
+    const res = await POST(post('/api/llm/statements', { question: 'Why?', apiKey: 'sk-test' }));
     expect(res.status).toBe(200);
     expect(createMock.mock.calls.at(-1)![0]).toMatchObject({ model: DEFAULT_MODEL, max_tokens: DEFAULT_MAX_TOKENS });
   });
@@ -114,12 +114,12 @@ describe('LLM routes forward the selected model and budget', () => {
     const { POST } = await import('@/app/api/llm/questions/route');
 
     createMock.mockResolvedValueOnce({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"quest' }] });
-    let res = await POST(post('/api/llm/questions', { topic: 'Climate' }));
+    let res = await POST(post('/api/llm/questions', { topic: 'Climate', apiKey: 'sk-test' }));
     expect(res.status).toBe(500);
     expect((await res.json()).details).toMatch(/max_tokens/);
 
     createMock.mockResolvedValueOnce({ stop_reason: 'refusal', content: [] });
-    res = await POST(post('/api/llm/questions', { topic: 'Climate' }));
+    res = await POST(post('/api/llm/questions', { topic: 'Climate', apiKey: 'sk-test' }));
     expect((await res.json()).details).toMatch(/refusal/);
   });
 

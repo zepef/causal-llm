@@ -2,18 +2,24 @@
 // Configured for causal knowledge extraction
 
 import Anthropic from '@anthropic-ai/sdk';
+import { serverApiKeyAllowed } from '@/lib/auth/access';
+import { MissingApiKeyError } from './errors';
 import { DEFAULT_MAX_TOKENS, DEFAULT_MODEL } from './models';
 
-// Create an Anthropic client with optional API key
-// Falls back to ANTHROPIC_API_KEY environment variable if not provided
-export function createAnthropicClient(apiKey?: string): Anthropic {
-  return new Anthropic({
-    apiKey: apiKey || process.env.ANTHROPIC_API_KEY,
-  });
+/**
+ * The caller's key if given; otherwise the server's ANTHROPIC_API_KEY, but
+ * only where serverApiKeyAllowed() (authenticated deployment or `next dev`).
+ */
+export function resolveApiKey(clientKey?: string): string {
+  if (clientKey) return clientKey;
+  const serverKey = process.env.ANTHROPIC_API_KEY;
+  if (serverKey && serverApiKeyAllowed()) return serverKey;
+  throw new MissingApiKeyError();
 }
 
-// Default client using environment variable
-const anthropic = createAnthropicClient();
+export function createAnthropicClient(apiKey?: string): Anthropic {
+  return new Anthropic({ apiKey: resolveApiKey(apiKey) });
+}
 
 // Rate limiting configuration
 const RATE_LIMIT = {
@@ -74,8 +80,7 @@ export async function createMessage(
     apiKey,
   } = options;
 
-  // Use provided API key or default client
-  const client = apiKey ? createAnthropicClient(apiKey) : anthropic;
+  const client = createAnthropicClient(apiKey);
 
   const response = await client.messages.create({
     model,
@@ -132,6 +137,3 @@ export async function createJsonMessage<T>(
   const response = await createMessage(prompt, options);
   return parseJsonResponse<T>(response);
 }
-
-// Export the client for direct use if needed
-export { anthropic };

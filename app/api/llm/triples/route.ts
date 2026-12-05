@@ -2,6 +2,7 @@
 // Module 4: Extract structured (source, relation, target) triples
 
 import { NextRequest, NextResponse } from 'next/server';
+import { llmErrorResponse } from '@/lib/llm/errors';
 import { z } from 'zod';
 import { createJsonMessage, DEFAULT_MODEL } from '@/lib/llm/anthropic';
 import { llmRequestOptionsShape } from '@/lib/llm/models';
@@ -40,19 +41,7 @@ export async function POST(request: NextRequest) {
       return await handleSingleExtraction(body);
     }
   } catch (error) {
-    console.error('Triple extraction error:', error);
-
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Invalid request', details: error.issues },
-        { status: 400 }
-      );
-    }
-
-    return NextResponse.json(
-      { error: 'Failed to extract triples', details: String(error) },
-      { status: 500 }
-    );
+    return llmErrorResponse(error, 'Failed to extract triples');
   }
 }
 

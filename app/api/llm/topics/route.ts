@@ -2,6 +2,7 @@
 // Module 1: BFS expansion of topics via LLM
 
 import { NextRequest, NextResponse } from 'next/server';
+import { llmErrorResponse } from '@/lib/llm/errors';
 import { z } from 'zod';
 import { createJsonMessage, DEFAULT_MODEL } from '@/lib/llm/anthropic';
 import { llmRequestOptionsShape } from '@/lib/llm/models';
@@ -59,18 +60,6 @@ export async function POST(request: NextRequest) {
       depth: depth,
     });
   } catch (error) {
-    console.error('Topic expansion error:', error);
-
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Invalid request', details: error.issues },
-        { status: 400 }
-      );
-    }
-
-    return NextResponse.json(
-      { error: 'Failed to expand topic', details: String(error) },
-      { status: 500 }
-    );
+    return llmErrorResponse(error, 'Failed to expand topic');
   }
 }

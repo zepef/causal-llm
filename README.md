@@ -153,10 +153,29 @@ Open [http://localhost:3000](http://localhost:3000) to view the application.
 
 ```env
 DATABASE_URL="file:./dev.db"      # relative to prisma/schema.prisma
-ANTHROPIC_API_KEY="sk-ant-..."    # optional server-side fallback
+ANTHROPIC_API_KEY="sk-ant-..."    # optional, used only behind APP_PASSWORD (or under next dev)
+APP_PASSWORD="..."                # optional, protects every page and API route (HTTP Basic)
+APP_USER="democritus"             # optional, Basic auth user name
 EMBEDDING_MODEL="Xenova/all-MiniLM-L6-v2"  # optional, any ONNX feature-extraction model
 TRANSFORMERS_CACHE="/path/to/cache"         # optional, where model weights are cached
 ```
+
+### Access control and API keys
+
+Without `APP_PASSWORD` the app is open: anyone who can reach it can read and
+overwrite projects. That is fine on localhost; **set `APP_PASSWORD` before
+exposing it** (`proxy.ts` then answers 401 with a Basic auth challenge, and
+the browser prompts once; build assets stay public).
+
+The server's `ANTHROPIC_API_KEY` is spent on behalf of whoever calls the LLM
+routes, so it is used only when the app is protected by `APP_PASSWORD`, or
+under `npm run dev`. Otherwise each user enters their own key in Settings: it
+is kept in the browser's localStorage and sent with each request. LLM routes
+answer 401 (`missing_api_key` / `invalid_api_key`) when no usable key is
+available, and Settings says whether a personal key is required.
+
+This is a single shared password, not user accounts: there is no per-user
+data separation.
 
 ### Upgrading an existing local database
 
@@ -281,6 +300,7 @@ Computes structural features:
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
+| `/api/settings/server-key` | GET | Whether the server key can be used (never returns it) |
 | `/api/embeddings/generate` | POST | Embed concept labels (local sentence model) |
 | `/api/embeddings/compute` | POST | Refine embeddings via Geometric Transformer |
 | `/api/embeddings/compute` | GET | Get transformer configuration |

@@ -36,8 +36,18 @@ export default function SettingsPage() {
     resetToDefaults,
   } = useSettingsStore();
 
+  const [serverKey, setServerKey] = useState<{
+    accessProtected: boolean;
+    serverKeyConfigured: boolean;
+    serverKeyUsable: boolean;
+  } | null>(null);
+
   useEffect(() => {
     setMounted(true);
+    fetch('/api/settings/server-key')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setServerKey)
+      .catch(() => setServerKey(null));
   }, []);
 
   const testApiKey = async () => {
@@ -127,6 +137,16 @@ export default function SettingsPage() {
             {testMessage && (
               <p className={`mt-2 text-sm ${testStatus === 'success' ? 'text-green-400' : testStatus === 'error' ? 'text-red-400' : 'text-gray-400'}`}>
                 {testMessage}
+              </p>
+            )}
+            {serverKey && (
+              <p className={`mt-2 text-xs ${serverKey.serverKeyUsable || anthropicApiKey ? 'text-gray-400' : 'text-amber-400'}`}>
+                {serverKey.serverKeyUsable
+                  ? 'Optional: without a key here, requests use the server key.'
+                  : serverKey.serverKeyConfigured
+                    ? 'Required: the server has a key, but it is only used when the app is protected by APP_PASSWORD.'
+                    : 'Required: the server has no API key.'}{' '}
+                Your key is stored in this browser (localStorage) and sent with each request.
               </p>
             )}
             <p className="mt-2 text-xs text-gray-500">

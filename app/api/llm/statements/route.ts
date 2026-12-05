@@ -2,6 +2,7 @@
 // Module 3: Generate isolated causal claims
 
 import { NextRequest, NextResponse } from 'next/server';
+import { llmErrorResponse } from '@/lib/llm/errors';
 import { z } from 'zod';
 import { createJsonMessage, DEFAULT_MODEL } from '@/lib/llm/anthropic';
 import { llmRequestOptionsShape } from '@/lib/llm/models';
@@ -50,18 +51,6 @@ export async function POST(request: NextRequest) {
       count: statementsWithMetadata.length,
     });
   } catch (error) {
-    console.error('Statement generation error:', error);
-
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Invalid request', details: error.issues },
-        { status: 400 }
-      );
-    }
-
-    return NextResponse.json(
-      { error: 'Failed to generate statements', details: String(error) },
-      { status: 500 }
-    );
+    return llmErrorResponse(error, 'Failed to generate statements');
   }
 }
