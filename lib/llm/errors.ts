@@ -4,6 +4,14 @@ import { NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 
+/** A failure in the model's output (refusal, truncation, malformed or off-schema JSON). */
+export class LlmOutputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LlmOutputError';
+  }
+}
+
 export class MissingApiKeyError extends Error {
   constructor() {
     super(
@@ -23,6 +31,9 @@ export function llmErrorResponse(error: unknown, message: string): NextResponse 
   if (error instanceof z.ZodError) {
     return NextResponse.json({ error: 'Invalid request', details: error.issues }, { status: 400 });
   }
+  if (error instanceof SyntaxError) {
+    return NextResponse.json({ error: 'Request body is not valid JSON' }, { status: 400 });
+  }
   if (error instanceof MissingApiKeyError) {
     return NextResponse.json(
       { error: 'Missing API key', code: 'missing_api_key', details: error.message },
@@ -33,6 +44,19 @@ export function llmErrorResponse(error: unknown, message: string): NextResponse 
     return NextResponse.json(
       { error: 'Invalid API key', code: 'invalid_api_key', details: error.message },
       { status: 401 }
+    );
+  }
+  if (error instanceof Anthropic.PermissionDeniedError) {
+    return NextResponse.json(
+      { error: 'The API key is not allowed to use this model', code: 'permission_denied', details: error.message },
+      { status: 403 }
+    );
+  }
+  if (error instanceof LlmOutputError) {
+    // Not retryable as is: the same request would fail the same way
+    return NextResponse.json(
+      { error: `${message}: ${error.message}`, code: 'bad_model_output', details: error.message },
+      { status: 500 }
     );
   }
   if (error instanceof Anthropic.APIUserAbortError) {
@@ -62,6 +86,7 @@ export function llmErrorResponse(error: unknown, message: string): NextResponse 
       );
     }
   }
+  // Unknown failures are logged, not echoed: their text can carry internals
   console.error(`${message}:`, error);
-  return NextResponse.json({ error: message, details: String(error) }, { status: 500 });
+  return NextResponse.json({ error: message }, { status: 500 });
 }

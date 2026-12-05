@@ -5,18 +5,43 @@
 
 import { useState, useEffect } from 'react';
 import { useServerKeyStatus } from '@/hooks/useServerKeyStatus';
-import { useSettingsStore, MIN_CONCURRENCY, MAX_CONCURRENCY } from '@/stores/settingsStore';
+import { useSettingsStore, MIN_CONCURRENCY, MAX_CONCURRENCY, type ApiKeyStatus } from '@/stores/settingsStore';
 import { ExportImport } from '@/components/ui/ExportImport';
 import { LLM_MODELS, MIN_MAX_TOKENS, MAX_MAX_TOKENS, type LlmModelId } from '@/lib/llm/models';
+
+type KeyActionStatus = 'idle' | 'busy' | 'success' | 'error';
+type ServerKeyStatus = ReturnType<typeof useServerKeyStatus>;
+
+function keyStatusText(status: ApiKeyStatus | null): string {
+  if (status === null) return 'Checking key status...';
+  if (status.userKey) return `A key ending in ${status.hint} is saved for this browser.`;
+  if (status.serverKey) return 'No key saved here: the server key (ANTHROPIC_API_KEY) is used.';
+  return 'No API key configured.';
+}
+
+function serverKeyText(serverKey: NonNullable<ServerKeyStatus>): string {
+  if (serverKey.serverKeyUsable) return 'Optional: without a key here, requests use the server key.';
+  if (serverKey.serverKeyConfigured) {
+    return 'Required: the server has a key, but it is only used when the app is protected by APP_PASSWORD.';
+  }
+  return 'Required: the server has no API key.';
+}
+
+function statusColor(status: KeyActionStatus): string {
+  if (status === 'success') return 'text-green-400';
+  if (status === 'error') return 'text-red-400';
+  return 'text-gray-400';
+}
 
 export default function SettingsPage() {
   const [mounted, setMounted] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
-  const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
-  const [testMessage, setTestMessage] = useState('');
+  const [newApiKey, setNewApiKey] = useState('');
+  const [keyStatus, setKeyStatus] = useState<KeyActionStatus>('idle');
+  const [keyMessage, setKeyMessage] = useState('');
 
   const {
-    anthropicApiKey,
+    apiKeyStatus,
     llmModel,
     maxTokens,
     llmConcurrency,
@@ -26,7 +51,8 @@ export default function SettingsPage() {
     graphDimensions,
     showEdgeLabels,
     nodeSize,
-    setAnthropicApiKey,
+    saveApiKey,
+    removeApiKey,
     setLlmModel,
     setMaxTokens,
     setLlmConcurrency,
@@ -45,37 +71,46 @@ export default function SettingsPage() {
     setMounted(true);
   }, []);
 
-  const testApiKey = async () => {
-    if (!anthropicApiKey) {
-      setTestStatus('error');
-      setTestMessage('Please enter an API key first');
-      return;
-    }
-
-    setTestStatus('testing');
-    setTestMessage('Testing connection...');
-
+  const run = async (busyMessage: string, action: () => Promise<string>) => {
+    setKeyStatus('busy');
+    setKeyMessage(busyMessage);
     try {
-      const response = await fetch('/api/settings/test-api-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey: anthropicApiKey }),
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        setTestStatus('success');
-        setTestMessage('API key is valid!');
-      } else {
-        setTestStatus('error');
-        setTestMessage(data.error || 'Invalid API key');
-      }
-    } catch {
-      setTestStatus('error');
-      setTestMessage('Failed to test API key');
+      setKeyMessage(await action());
+      setKeyStatus('success');
+    } catch (error) {
+      setKeyStatus('error');
+      setKeyMessage(error instanceof Error ? error.message : 'Request failed');
     }
   };
+
+  const handleSaveKey = () => {
+    if (!newApiKey.trim()) {
+      setKeyStatus('error');
+      setKeyMessage('Please enter an API key first');
+      return;
+    }
+    run('Validating and saving key...', async () => {
+      await saveApiKey(newApiKey.trim());
+      setNewApiKey('');
+      return 'API key is valid and saved';
+    });
+  };
+
+  const handleTestKey = () =>
+    run('Testing connection...', async () => {
+      const response = await fetch('/api/settings/test-api-key', { method: 'POST' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Invalid API key');
+      return 'API key is valid!';
+    });
+
+  const handleRemoveKey = () =>
+    run('Removing key...', async () => {
+      await removeApiKey();
+      return 'Saved API key removed';
+    });
+
+  const hasUsableKey = !!apiKeyStatus && (apiKeyStatus.userKey || apiKeyStatus.serverKey);
 
   if (!mounted) {
     return (
@@ -105,13 +140,15 @@ export default function SettingsPage() {
             <label className="block text-sm font-medium text-gray-300 mb-2">
               Anthropic API Key
             </label>
+            <p className="mb-3 text-sm text-gray-400">{keyStatusText(apiKeyStatus)}</p>
             <div className="flex gap-2">
               <div className="relative flex-1">
                 <input
                   type={showApiKey ? 'text' : 'password'}
-                  value={anthropicApiKey}
-                  onChange={(e) => setAnthropicApiKey(e.target.value)}
-                  placeholder="sk-ant-..."
+                  value={newApiKey}
+                  onChange={(e) => setNewApiKey(e.target.value)}
+                  placeholder={apiKeyStatus?.userKey ? 'Enter a new key to replace it' : 'sk-ant-...'}
+                  autoComplete="off"
                   className="w-full px-4 py-2 bg-gray-900 border border-gray-700 rounded-lg focus:outline-none focus:border-blue-500 pr-20"
                 />
                 <button
@@ -122,29 +159,37 @@ export default function SettingsPage() {
                 </button>
               </div>
               <button
-                onClick={testApiKey}
-                disabled={testStatus === 'testing'}
+                onClick={handleSaveKey}
+                disabled={keyStatus === 'busy' || !newApiKey.trim()}
+                className="px-4 py-2 bg-green-600 hover:bg-green-700 disabled:bg-gray-600 rounded-lg text-sm"
+              >
+                Save
+              </button>
+              <button
+                onClick={handleTestKey}
+                disabled={keyStatus === 'busy' || !hasUsableKey}
                 className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 rounded-lg text-sm"
               >
-                {testStatus === 'testing' ? 'Testing...' : 'Test'}
+                {keyStatus === 'busy' ? 'Working...' : 'Test'}
               </button>
+              {apiKeyStatus?.userKey && (
+                <button
+                  onClick={handleRemoveKey}
+                  disabled={keyStatus === 'busy'}
+                  className="px-4 py-2 bg-gray-700 hover:bg-red-700 disabled:bg-gray-600 rounded-lg text-sm"
+                >
+                  Remove
+                </button>
+              )}
             </div>
-            {testMessage && (
-              <p className={`mt-2 text-sm ${testStatus === 'success' ? 'text-green-400' : testStatus === 'error' ? 'text-red-400' : 'text-gray-400'}`}>
-                {testMessage}
-              </p>
-            )}
+            {keyMessage && <p className={`mt-2 text-sm ${statusColor(keyStatus)}`}>{keyMessage}</p>}
             {serverKey && (
-              <p className={`mt-2 text-xs ${serverKey.serverKeyUsable || anthropicApiKey ? 'text-gray-400' : 'text-amber-400'}`}>
-                {serverKey.serverKeyUsable
-                  ? 'Optional: without a key here, requests use the server key.'
-                  : serverKey.serverKeyConfigured
-                    ? 'Required: the server has a key, but it is only used when the app is protected by APP_PASSWORD.'
-                    : 'Required: the server has no API key.'}{' '}
-                Your key is stored in this browser (localStorage) and sent with each request.
+              <p className={`mt-2 text-xs ${serverKey.serverKeyUsable || apiKeyStatus?.userKey ? 'text-gray-400' : 'text-amber-400'}`}>
+                {serverKeyText(serverKey)}
               </p>
             )}
             <p className="mt-2 text-xs text-gray-500">
+              The key is checked with Anthropic, then kept in an httpOnly cookie that page scripts cannot read.
               Get your API key from{' '}
               <a href="https://console.anthropic.com/" target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:underline">
                 console.anthropic.com

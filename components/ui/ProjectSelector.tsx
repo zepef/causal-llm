@@ -41,6 +41,8 @@ export function ProjectSelector() {
     triples,
   } = usePipelineStore();
 
+  const hasData = topics.length > 0 || questions.length > 0 || statements.length > 0 || triples.length > 0;
+
   const fetchProjects = useCallback(async () => {
     try {
       const response = await fetch('/api/projects');
@@ -80,8 +82,10 @@ export function ProjectSelector() {
         setNewProjectDescription('');
         setNewProjectDomain('');
         setShowNewProject(false);
-        // Automatically select the new project
-        await loadFromProject(data.project.id);
+        // "Create & Save": store the current pipeline in the new project, which
+        // also selects it. Loading the empty project here would wipe the
+        // unsaved pipeline data instead.
+        await saveToProject(data.project.id);
       }
     } catch (error) {
       console.error('Failed to create project:', error);
@@ -98,6 +102,10 @@ export function ProjectSelector() {
   };
 
   const handleLoad = async (id: string) => {
+    if (id === projectId) return;
+    if (hasData && !confirm('Load this project? Pipeline data that is not saved will be replaced.')) {
+      return;
+    }
     await loadFromProject(id);
   };
 
@@ -120,7 +128,6 @@ export function ProjectSelector() {
   };
 
   const currentProject = projects.find((p) => p.id === projectId);
-  const hasData = topics.length > 0 || questions.length > 0 || statements.length > 0 || triples.length > 0;
 
   return (
     <div className="bg-gray-800 rounded-lg p-4">

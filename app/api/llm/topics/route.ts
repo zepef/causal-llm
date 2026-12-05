@@ -5,27 +5,28 @@ import { NextRequest, NextResponse } from 'next/server';
 import { llmErrorResponse } from '@/lib/llm/errors';
 import { z } from 'zod';
 import { createJsonMessage, DEFAULT_MODEL } from '@/lib/llm/anthropic';
+import { topicExpansionSchema } from '@/lib/llm/schemas';
 import { llmRequestOptionsShape } from '@/lib/llm/models';
+import { getUserApiKey } from '@/lib/api-key';
 import {
   topicExpansionPrompt,
   TOPIC_EXPANSION_SYSTEM,
-  type TopicExpansionResponse,
 } from '@/lib/llm/prompts/topic-expansion';
 
 // Request validation schema
 const requestSchema = z.object({
-  topic: z.string().min(1, 'Topic is required'),
+  topic: z.string().trim().min(1, 'Topic is required').max(500),
   depth: z.number().int().min(0).max(10).default(0),
   maxDepth: z.number().int().min(1).max(10).default(5),
-  context: z.string().optional(),
-  projectId: z.string().optional(),
+  context: z.string().max(4000).optional(),
+  projectId: z.string().max(100).optional(),
   ...llmRequestOptionsShape,
 });
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { topic, depth, maxDepth, context, apiKey, model, maxTokens } = requestSchema.parse(body);
+    const { topic, depth, maxDepth, context, model, maxTokens } = requestSchema.parse(body);
 
     // Don't expand if at max depth
     if (depth >= maxDepth) {
@@ -39,10 +40,10 @@ export async function POST(request: NextRequest) {
     const prompt = topicExpansionPrompt(topic, depth, maxDepth, context);
 
     // Call Claude API with optional API key
-    const response = await createJsonMessage<TopicExpansionResponse>(prompt, {
+    const response = await createJsonMessage(prompt, topicExpansionSchema, {
       model: model ?? DEFAULT_MODEL,
       systemPrompt: TOPIC_EXPANSION_SYSTEM,
-      apiKey,
+      apiKey: getUserApiKey(request),
       signal: request.signal,
       maxTokens,
     });

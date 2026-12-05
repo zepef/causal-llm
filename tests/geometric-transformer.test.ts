@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as tf from '@tensorflow/tfjs';
 import { auc, trainAndRefine, TooFewEdgesError, type GtEdge } from '@/lib/embeddings/transformer';
 
 function rng(seed: number) {
@@ -68,5 +69,15 @@ describe('Geometric Transformer training', () => {
       { source: 'b', target: 'c', relationType: 'causes' },
     ];
     await expect(trainAndRefine(embeddings, edges)).rejects.toBeInstanceOf(TooFewEdgesError);
+  });
+});
+
+describe('Geometric Transformer memory', () => {
+  it('frees every tensor once training is done', { timeout: 120_000 }, async () => {
+    const { embeddings, edges } = communityGraph(8, 5);
+    await trainAndRefine(embeddings, edges, { epochs: 2 }); // warm up backend caches
+    const before = tf.memory().numTensors;
+    await trainAndRefine(embeddings, edges, { epochs: 2 });
+    expect(tf.memory().numTensors).toBe(before);
   });
 });

@@ -297,3 +297,45 @@ describe('net polarity over paths', () => {
     expect(netPolarity([])).toBe('unknown');
   });
 });
+
+describe('bounded and reproducible algorithms', () => {
+  const node = (id: string) => ({ id, label: id, type: 'concept' as const });
+
+  it('findCausalPaths stays fast on a dense graph and returns the shortest path first', () => {
+    // Layered DAG: 12 layers of 4 fully connected nodes = 4^11 paths
+    const g = new CausalGraph();
+    const layers = 12, width = 4;
+    for (let l = 0; l < layers; l++) for (let w = 0; w < width; w++) g.addNode(node(`n${l}_${w}`));
+    g.addNode(node('S')); g.addNode(node('T')); g.addNode(node('X'));
+    for (let w = 0; w < width; w++) {
+      g.addEdge({ id: `s${w}`, source: 'S', target: `n0_${w}`, relationType: 'causes' });
+      g.addEdge({ id: `t${w}`, source: `n${layers - 1}_${w}`, target: 'T', relationType: 'causes' });
+    }
+    for (let l = 0; l < layers - 1; l++)
+      for (let a = 0; a < width; a++)
+        for (let b = 0; b < width; b++)
+          g.addEdge({ id: `e${l}_${a}_${b}`, source: `n${l}_${a}`, target: `n${l + 1}_${b}`, relationType: 'causes' });
+    g.addEdge({ id: 'shortcut', source: 'S', target: 'T', relationType: 'causes' });
+
+    const started = Date.now();
+    const paths = g.findCausalPaths('S', 'T', 20);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(paths.length).toBeGreaterThan(1);
+    expect(paths.length).toBeLessThanOrEqual(200);
+    expect(paths[0]).toEqual(['S', 'T']);
+    for (let i = 1; i < paths.length; i++) expect(paths[i].length).toBeGreaterThanOrEqual(paths[i - 1].length);
+    expect(g.findCausalPaths('S', 'X')).toEqual([]);
+  });
+
+  it('detectCommunities gives the same result on every run', () => {
+    const g = new CausalGraph();
+    const ids = Array.from({ length: 30 }, (_, i) => `v${i}`);
+    ids.forEach((id) => g.addNode(node(id)));
+    for (let i = 0; i < 15; i++) for (let k = i + 1; k < 15; k += 3) g.addEdge({ id: `a${i}_${k}`, source: ids[i], target: ids[k], relationType: 'causes' });
+    for (let i = 15; i < 30; i++) for (let k = i + 1; k < 30; k += 3) g.addEdge({ id: `b${i}_${k}`, source: ids[i], target: ids[k], relationType: 'causes' });
+    g.addEdge({ id: 'bridge', source: 'v0', target: 'v15', relationType: 'causes' });
+    const signature = () => JSON.stringify(g.detectCommunities().map((c) => [...c.nodes].sort()).sort());
+    const first = signature();
+    for (let r = 0; r < 5; r++) expect(signature()).toBe(first);
+  });
+});

@@ -4,6 +4,7 @@ import { useEffect, useRef, useCallback, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useGraphStore } from '@/stores/graphStore';
 import { useEmbeddingStore } from '@/stores/embeddingStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import type { CausalNode } from '@/types/graph';
 
 // Simple deterministic hash for fallback positions
@@ -15,6 +16,17 @@ function hashCode(str: string): number {
     hash = hash & hash;
   }
   return hash;
+}
+
+// Labels come from LLM output and imported files: escape them before they are
+// put into the HTML tooltips that react-force-graph renders with innerHTML.
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function deterministicPosition(id: string, seed: number): number {
@@ -81,9 +93,7 @@ interface GraphNode {
   x?: number;
   y?: number;
   z?: number;
-  color: string;
   domain?: string;
-  size: number;
   __threeObj?: object;
 }
 
@@ -127,6 +137,12 @@ export function UMAPVisualization({
   const analytics = useGraphStore((state) => state.analytics);
   const filteredNodeIds = useGraphStore((state) => state.filteredNodeIds);
   const filteredEdgeIds = useGraphStore((state) => state.filteredEdgeIds);
+  // Legend filters (DomainLegend) and display toggles
+  const filterByDomain = useGraphStore((state) => state.filterByDomain);
+  const filterByRelationType = useGraphStore((state) => state.filterByRelationType);
+  const showLabels = useGraphStore((state) => state.showLabels);
+  const showEdgeLabels = useSettingsStore((state) => state.showEdgeLabels);
+  const nodeSize = useSettingsStore((state) => state.nodeSize);
 
   // Get embedding data
   const umap3dProjections = useEmbeddingStore((state) => state.umap3dProjections);
@@ -228,62 +244,32 @@ export function UMAPVisualization({
     const nodes = filteredNodeIds
       ? allNodes.filter(node => filteredNodeIds.has(node.id))
       : allNodes;
+    const legendNodes = filterByDomain
+      ? nodes.filter(node => (node.domain || 'default') === filterByDomain)
+      : nodes;
 
-    // Apply edge filters
-    const edges = filteredEdgeIds
-      ? allEdges.filter(edge => filteredEdgeIds.has(edge.id))
-      : allEdges;
+    // Apply edge filters, then drop links whose endpoint is not displayed:
+    // the d3 link force throws "node not found" on a dangling link.
+    const visibleNodeIds = new Set(legendNodes.map(node => node.id));
+    const edges = allEdges.filter(edge =>
+      (!filteredEdgeIds || filteredEdgeIds.has(edge.id)) &&
+      (!filterByRelationType || edge.relationType === filterByRelationType) &&
+      visibleNodeIds.has(edge.source) &&
+      visibleNodeIds.has(edge.target)
+    );
 
-    const graphNodes: GraphNode[] = nodes.map((node) => {
+    // Colour and size are applied by the nodeColor/nodeVal accessors below,
+    // so selecting or highlighting a node does not rebuild the data and
+    // restart the force simulation.
+    const graphNodes: GraphNode[] = legendNodes.map((node) => {
       const projection = umap3dProjections.get(node.id);
-      const isHighlighted = highlightedNodes.has(node.id);
-      const isSelected = selectedNodeId === node.id;
-
-      // Determine color based on colorBy setting
-      let color: string;
-      if (isSelected) {
-        color = '#ffffff';
-      } else if (isHighlighted) {
-        color = '#fbbf24'; // amber highlight
-      } else {
-        switch (colorBy) {
-          case 'community': {
-            const communityIdx = communityMap.get(node.id);
-            color = communityIdx !== undefined
-              ? COMMUNITY_COLORS[communityIdx % COMMUNITY_COLORS.length]
-              : DOMAIN_COLORS.default;
-            break;
-          }
-          case 'centrality': {
-            // Color by PageRank centrality (gradient from blue to red)
-            const score = analytics?.pageRank?.get(node.id) || 0;
-            const normalized = Math.min(score * 20, 1); // Scale up for visibility
-            const r = Math.round(normalized * 255);
-            const b = Math.round((1 - normalized) * 255);
-            color = `rgb(${r}, 100, ${b})`;
-            break;
-          }
-          case 'none':
-            color = '#6b7280'; // gray
-            break;
-          case 'domain':
-          default:
-            color = DOMAIN_COLORS[node.domain || 'default'] || DOMAIN_COLORS.default;
-        }
-      }
-
-      // Determine size based on sizeBy setting
-      const size = getNodeSize(node.id, isSelected);
-
       return {
         id: node.id,
         label: node.label,
         x: projection?.[0] ?? deterministicPosition(node.id, 1),
         y: projection?.[1] ?? deterministicPosition(node.id, 2),
         z: projection?.[2] ?? deterministicPosition(node.id, 3),
-        color,
         domain: node.domain,
-        size,
       };
     });
 
@@ -297,7 +283,38 @@ export function UMAPVisualization({
       : [];
 
     return { nodes: graphNodes, links: graphLinks };
-  }, [graph, umap3dProjections, selectedNodeId, highlightedNodes, showConnections, getNodeSize, colorBy, communityMap, analytics, filteredNodeIds, filteredEdgeIds]);
+  }, [graph, umap3dProjections, showConnections, filteredNodeIds, filteredEdgeIds, filterByDomain, filterByRelationType]);
+
+  const nodeColor = useCallback((node: GraphNode): string => {
+    if (selectedNodeId === node.id) return '#ffffff';
+    if (highlightedNodes.has(node.id)) return '#fbbf24'; // amber highlight
+    switch (colorBy) {
+      case 'community': {
+        const communityIdx = communityMap.get(node.id);
+        return communityIdx !== undefined
+          ? COMMUNITY_COLORS[communityIdx % COMMUNITY_COLORS.length]
+          : DOMAIN_COLORS.default;
+      }
+      case 'centrality': {
+        // Color by PageRank centrality (gradient from blue to red)
+        const score = analytics?.pageRank?.get(node.id) || 0;
+        const normalized = Math.min(score * 20, 1); // Scale up for visibility
+        const r = Math.round(normalized * 255);
+        const b = Math.round((1 - normalized) * 255);
+        return `rgb(${r}, 100, ${b})`;
+      }
+      case 'none':
+        return '#6b7280'; // gray
+      case 'domain':
+      default:
+        return DOMAIN_COLORS[node.domain || 'default'] || DOMAIN_COLORS.default;
+    }
+  }, [selectedNodeId, highlightedNodes, colorBy, communityMap, analytics]);
+
+  const nodeVal = useCallback(
+    (node: GraphNode) => getNodeSize(node.id, selectedNodeId === node.id),
+    [getNodeSize, selectedNodeId]
+  );
 
   // Handle node click
   const handleNodeClick = useCallback(
@@ -350,16 +367,24 @@ export function UMAPVisualization({
 
   // Custom node label
   const nodeLabel = useCallback((node: GraphNode) => {
+    let domainLine = '';
+    if (node.domain) {
+      // Only palette colours reach the style attribute, never the raw domain
+      const domainColor = Object.hasOwn(DOMAIN_COLORS, node.domain)
+        ? DOMAIN_COLORS[node.domain]
+        : '#888';
+      domainLine = `<br/><span style="color: ${domainColor}">${escapeHtml(node.domain)}</span>`;
+    }
     return `<div style="background: rgba(0,0,0,0.8); padding: 4px 8px; border-radius: 4px; color: white; font-size: 12px;">
-      <strong>${node.label || node.id}</strong>
-      ${node.domain ? `<br/><span style="color: ${DOMAIN_COLORS[node.domain] || '#888'}">${node.domain}</span>` : ''}
+      <strong>${escapeHtml(node.label || node.id)}</strong>
+      ${domainLine}
     </div>`;
   }, []);
 
   // Link label
   const linkLabel = useCallback((link: GraphLink) => {
     return `<div style="background: rgba(0,0,0,0.8); padding: 2px 6px; border-radius: 4px; color: white; font-size: 10px;">
-      ${link.relationType || 'related'}
+      ${escapeHtml(link.relationType || 'related')}
     </div>`;
   }, []);
 
@@ -390,11 +415,12 @@ export function UMAPVisualization({
         width={dimensions.width}
         height={dimensions.height}
         graphData={graphData}
-        nodeLabel={nodeLabel}
-        nodeColor="color"
-        nodeVal="size"
+        nodeLabel={showLabels ? nodeLabel : () => ''}
+        nodeRelSize={nodeSize}
+        nodeColor={nodeColor}
+        nodeVal={nodeVal}
         nodeOpacity={0.9}
-        linkLabel={linkLabel}
+        linkLabel={showEdgeLabels ? linkLabel : () => ''}
         linkColor="color"
         linkOpacity={connectionOpacity}
         linkWidth={1}
@@ -413,8 +439,8 @@ export function UMAPVisualization({
 
       {/* Stats overlay */}
       <div className="absolute bottom-4 left-4 bg-black/70 text-white text-xs px-3 py-2 rounded-lg">
-        <div>{graphData.nodes.length} nodes{filteredNodeIds && ` (filtered)`}</div>
-        <div>{graphData.links.length} edges{filteredEdgeIds && ` (filtered)`}</div>
+        <div>{graphData.nodes.length} nodes{(filteredNodeIds || filterByDomain) && ` (filtered)`}</div>
+        <div>{graphData.links.length} edges{(filteredEdgeIds || filterByRelationType) && ` (filtered)`}</div>
       </div>
 
       {/* Controls hint */}

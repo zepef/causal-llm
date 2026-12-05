@@ -1,7 +1,7 @@
 // DEMOCRITUS - Graph state management with Zustand
 // Central store for causal graph state
 
-import { enableMapSet } from 'immer';
+import { castDraft, enableMapSet, type Draft } from 'immer';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import type { CausalNode, CausalEdge, RelationType, GraphStats, CausalQueryResult, GraphAnalytics } from '@/types/graph';
@@ -50,8 +50,6 @@ interface GraphState {
 
   // View state
   showLabels: boolean;
-  showEdgeLabels: boolean;
-  is3DMode: boolean;
 
   // Computed (cached)
   stats: GraphStats | null;
@@ -86,8 +84,6 @@ interface GraphState {
 
   // View
   toggleLabels: () => void;
-  toggleEdgeLabels: () => void;
-  toggle3DMode: () => void;
 
   // Graph operations
   loadGraph: (data: { nodes: CausalNode[]; edges: CausalEdge[] }) => void;
@@ -115,6 +111,27 @@ interface GraphState {
   clearAnalytics: () => void;
 }
 
+// CausalGraph is a class instance, which Immer does not draft: mutations go to
+// the live object and leave the reference unchanged. Give the graph a new
+// identity after every mutation so subscribers and memos keyed on it update.
+function markGraphChanged(state: Draft<GraphState>) {
+  state.graph = castDraft((state.graph as CausalGraph).withNewIdentity());
+  state.stats = null;
+}
+
+// Build a graph off-store so a duplicate id or a dangling edge throws before
+// the current graph is touched.
+function buildGraph(data: { nodes: CausalNode[]; edges: CausalEdge[] }): CausalGraph {
+  const graph = new CausalGraph();
+  for (const node of data.nodes) {
+    graph.addNode(node);
+  }
+  for (const edge of data.edges) {
+    graph.addEdge(edge);
+  }
+  return graph;
+}
+
 export const useGraphStore = create<GraphState>()(
   immer((set, get) => ({
     // Initial state
@@ -129,8 +146,6 @@ export const useGraphStore = create<GraphState>()(
     filteredNodeIds: null,
     filteredEdgeIds: null,
     showLabels: true,
-    showEdgeLabels: false,
-    is3DMode: true,
     stats: null,
     queryResult: null,
     analytics: null,
@@ -140,13 +155,13 @@ export const useGraphStore = create<GraphState>()(
     addNode: (node) =>
       set((state) => {
         state.graph.addNode(node);
-        state.stats = null; // Invalidate cache
+        markGraphChanged(state);
       }),
 
     addEdge: (edge) =>
       set((state) => {
         state.graph.addEdge(edge);
-        state.stats = null;
+        markGraphChanged(state);
       }),
 
     removeNode: (nodeId) =>
@@ -156,7 +171,7 @@ export const useGraphStore = create<GraphState>()(
           state.selectedNodeId = null;
         }
         state.highlightedNodes.delete(nodeId);
-        state.stats = null;
+        markGraphChanged(state);
       }),
 
     removeEdge: (edgeId) =>
@@ -166,17 +181,19 @@ export const useGraphStore = create<GraphState>()(
           state.selectedEdgeId = null;
         }
         state.highlightedEdges.delete(edgeId);
-        state.stats = null;
+        markGraphChanged(state);
       }),
 
     updateNode: (nodeId, updates) =>
       set((state) => {
         state.graph.updateNode(nodeId, updates);
+        markGraphChanged(state);
       }),
 
     updateEdge: (edgeId, updates) =>
       set((state) => {
         state.graph.updateEdge(edgeId, updates);
+        markGraphChanged(state);
       }),
 
     // Selection
@@ -250,36 +267,22 @@ export const useGraphStore = create<GraphState>()(
         state.showLabels = !state.showLabels;
       }),
 
-    toggleEdgeLabels: () =>
-      set((state) => {
-        state.showEdgeLabels = !state.showEdgeLabels;
-      }),
-
-    toggle3DMode: () =>
-      set((state) => {
-        state.is3DMode = !state.is3DMode;
-      }),
-
     // Graph operations
-    loadGraph: (data) =>
+    loadGraph: (data) => {
+      const graph = buildGraph(data);
       set((state) => {
-        state.graph.clear();
-        for (const node of data.nodes) {
-          state.graph.addNode(node);
-        }
-        for (const edge of data.edges) {
-          state.graph.addEdge(edge);
-        }
+        state.graph = graph;
         state.selectedNodeId = null;
         state.selectedEdgeId = null;
         state.highlightedNodes.clear();
         state.highlightedEdges.clear();
         state.stats = null;
-      }),
+      });
+    },
 
     clearGraph: () =>
       set((state) => {
-        state.graph.clear();
+        state.graph = new CausalGraph();
         state.selectedNodeId = null;
         state.selectedEdgeId = null;
         state.highlightedNodes.clear();
@@ -303,7 +306,7 @@ export const useGraphStore = create<GraphState>()(
             }
           }
         }
-        state.stats = null;
+        markGraphChanged(state);
       }),
 
     // Utility functions

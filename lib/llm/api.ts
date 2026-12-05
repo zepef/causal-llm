@@ -45,7 +45,8 @@ export async function generateQuestions(
 ): Promise<CausalQuestion[]> {
   const data = await postLlm<{ questions?: Array<Omit<CausalQuestion, 'topicId'>> }>(
     '/api/llm/questions',
-    { topic: topic.name, topicId: topic.id, existingQuestions },
+    // The route takes the 100 most recent: enough to avoid repeats
+    { topic: topic.name, topicId: topic.id, existingQuestions: existingQuestions.slice(-100) },
     options
   );
   return (data.questions ?? []).map((q) => ({

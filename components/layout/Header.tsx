@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 const pageTitles: Record<string, { title: string; description: string }> = {
@@ -46,12 +47,18 @@ export function Header() {
 
       <div className="flex items-center gap-4">
         {/* Actions */}
-        <button className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">
-          New Project
-        </button>
-        <button className="px-3 py-1.5 text-sm bg-gray-800 text-gray-300 rounded-lg hover:bg-gray-700 transition-colors">
+        <Link
+          href="/#projects"
+          className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+        >
+          Projects
+        </Link>
+        <Link
+          href="/settings"
+          className="px-3 py-1.5 text-sm bg-gray-800 text-gray-300 rounded-lg hover:bg-gray-700 transition-colors"
+        >
           Settings
-        </button>
+        </Link>
       </div>
     </header>
   );

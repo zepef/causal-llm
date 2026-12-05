@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { extractTriples, type ExtractedConcept, type ExtractedTriple } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
+import { normalizeConceptName } from '@/lib/graph/CausalGraph';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalStatement, RelationType } from '@/types/graph';
@@ -43,8 +44,6 @@ const relationLabels: Record<string, string> = {
 export default function TriplesPage() {
   const [manualStatement, setManualStatement] = useState('');
   const [selectedStatementIds, setSelectedStatementIds] = useState<Set<string>>(new Set());
-  const [triples, setTriples] = useState<ExtractedTriple[]>([]);
-  const [concepts, setConcepts] = useState<ExtractedConcept[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [extractingStatementId, setExtractingStatementId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +52,32 @@ export default function TriplesPage() {
   // Pipeline store
   const pipelineStatements = usePipelineStore((state) => state.statements);
   const pipelineTriples = usePipelineStore((state) => state.triples);
+
+  // Triples and concepts are read from the pipeline store, so statements that
+  // already have triples are not sent to the model again, even after
+  // navigating away and back.
+  const triples = useMemo<ExtractedTriple[]>(() => {
+    const statementText = new Map(pipelineStatements.map((s) => [s.id, s.text]));
+    return pipelineTriples.map((t, i) => ({
+      id: `${i}:${t.source}:${t.relation}:${t.target}`,
+      source: t.source,
+      relation: t.relation,
+      target: t.target,
+      confidence: t.confidence ?? 1,
+      statementId: t.statementId ?? '',
+      statementText: (t.statementId && statementText.get(t.statementId)) || '',
+    }));
+  }, [pipelineTriples, pipelineStatements]);
+  const concepts = useMemo<ExtractedConcept[]>(() => {
+    const byNormalized = new Map<string, ExtractedConcept>();
+    for (const t of pipelineTriples) {
+      for (const name of [t.source, t.target]) {
+        const normalized = normalizeConceptName(name);
+        if (!byNormalized.has(normalized)) byNormalized.set(normalized, { name, normalized });
+      }
+    }
+    return Array.from(byNormalized.values());
+  }, [pipelineTriples]);
   const addTriples = usePipelineStore((state) => state.addTriples);
 
   // Batch processor
@@ -77,12 +102,6 @@ export default function TriplesPage() {
         manualStatement.trim(),
         `manual-${Date.now()}`
       );
-      setTriples(prev => [...prev, ...result.triples]);
-      setConcepts(prev => {
-        const existing = new Set(prev.map(c => c.normalized));
-        const newConcepts = result.concepts.filter(c => !existing.has(c.normalized));
-        return [...prev, ...newConcepts];
-      });
       addTriples(result.triples.map(t => ({
         source: t.source,
         relation: t.relation,
@@ -105,12 +124,6 @@ export default function TriplesPage() {
 
     try {
       const result = await extractTriplesForStatement(statementText, statementId);
-      setTriples(prev => [...prev, ...result.triples]);
-      setConcepts(prev => {
-        const existing = new Set(prev.map(c => c.normalized));
-        const newConcepts = result.concepts.filter(c => !existing.has(c.normalized));
-        return [...prev, ...newConcepts];
-      });
       addTriples(result.triples.map(t => ({
         source: t.source,
         relation: t.relation,
@@ -139,12 +152,6 @@ export default function TriplesPage() {
       try {
         setExtractingStatementId(statement.id);
         const result = await extractTriplesForStatement(statement.text, statement.id);
-        setTriples(prev => [...prev, ...result.triples]);
-        setConcepts(prev => {
-          const existing = new Set(prev.map(c => c.normalized));
-          const newConcepts = result.concepts.filter(c => !existing.has(c.normalized));
-          return [...prev, ...newConcepts];
-        });
         addTriples(result.triples.map(t => ({
           source: t.source,
           relation: t.relation,
@@ -177,12 +184,6 @@ export default function TriplesPage() {
       items: statementsWithoutTriples,
       processor: (statement, signal) => extractTriples(statement, { signal }),
       onItemComplete: (statement, result) => {
-        setTriples((prev) => [...prev, ...result.triples]);
-        setConcepts((prev) => {
-          const existing = new Set(prev.map((c) => c.normalized));
-          const newConcepts = result.concepts.filter((c) => !existing.has(c.normalized));
-          return [...prev, ...newConcepts];
-        });
         addTriples(
           result.triples.map((t) => ({
             source: t.source,
@@ -390,8 +391,8 @@ export default function TriplesPage() {
                 <div className="text-xs text-gray-500">Concepts</div>
               </div>
               <div className="bg-gray-800 rounded p-2 text-center">
-                <div className="text-xl font-bold text-white">{pipelineTriples.length}</div>
-                <div className="text-xs text-gray-500">In Pipeline</div>
+                <div className="text-xl font-bold text-white">{new Set(triples.map((t) => t.statementId).filter(Boolean)).size}</div>
+                <div className="text-xs text-gray-500">Statements covered</div>
               </div>
               <div className="bg-gray-800 rounded p-2 text-center">
                 <div className="text-xl font-bold text-white">{Object.keys(relationCounts).length}</div>

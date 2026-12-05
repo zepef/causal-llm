@@ -64,6 +64,8 @@ const queryLabels: Record<string, string> = {
 export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string>('');
   const [targetNodeId, setTargetNodeId] = useState<string>('');
+  // Text typed in the target search box; it selects a node once it matches a label
+  const [targetQuery, setTargetQuery] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [relations, setRelations] = useState<Set<RelationType>>(() => new Set(CAUSAL_RELATIONS));
   const [minConfidence, setMinConfidence] = useState(0);
@@ -300,12 +302,13 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
           <label className="text-xs text-gray-500 block mb-1">Target Node</label>
           <input
             type="text"
-            value={targetNodeId ? (graph.getNode(targetNodeId)?.label || '') : ''}
+            value={targetQuery}
             onChange={(e) => {
+              setTargetQuery(e.target.value);
               const found = allNodes.find(n =>
-                n.label.toLowerCase() === e.target.value.toLowerCase()
+                n.label.toLowerCase() === e.target.value.trim().toLowerCase()
               );
-              if (found) setTargetNodeId(found.id);
+              setTargetNodeId(found ? found.id : '');
             }}
             placeholder="Search target..."
             list="target-nodes"
@@ -321,7 +324,10 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
         {/* Quick select from dropdown */}
         <select
           value={targetNodeId}
-          onChange={(e) => setTargetNodeId(e.target.value)}
+          onChange={(e) => {
+            setTargetNodeId(e.target.value);
+            setTargetQuery(graph.getNode(e.target.value)?.label ?? '');
+          }}
           className="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1.5 text-sm text-white mb-2"
         >
           <option value="">Or select from list...</option>

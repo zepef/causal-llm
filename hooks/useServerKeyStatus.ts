@@ -23,12 +23,3 @@ export function useServerKeyStatus(): ServerKeyStatus | null {
   }, []);
   return status;
 }
-
-/**
- * Whether an LLM request has a key to use: the user's own, or the server's.
- * True while the status is unknown, so the server gives the authoritative answer.
- */
-export function useCanCallLlm(personalKey: string): boolean {
-  const status = useServerKeyStatus();
-  return Boolean(personalKey) || status === null || status.serverKeyUsable;
-}

@@ -2,8 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore } from '@/stores/settingsStore';
-import { useCanCallLlm } from '@/hooks/useServerKeyStatus';
+import { useHasApiKey } from '@/stores/settingsStore';
 import { generateQuestions } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
@@ -27,7 +26,6 @@ const questionTypeLabels: Record<string, string> = {
 export default function QuestionsPage() {
   const [manualTopic, setManualTopic] = useState('');
   const [selectedTopicIds, setSelectedTopicIds] = useState<Set<string>>(new Set());
-  const [questions, setQuestions] = useState<CausalQuestion[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [generatingTopicId, setGeneratingTopicId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -35,12 +33,13 @@ export default function QuestionsPage() {
 
   // Pipeline store
   const pipelineTopics = usePipelineStore((state) => state.topics);
-  const pipelineQuestions = usePipelineStore((state) => state.questions);
+  // Questions live in the pipeline store only, so generated ones are never
+  // requested twice, even after navigating away and back
+  const questions = usePipelineStore((state) => state.questions);
   const addQuestions = usePipelineStore((state) => state.addQuestions);
 
-  // Settings store - get API key
-  const anthropicApiKey = useSettingsStore((state) => state.anthropicApiKey);
-  const canCallLlm = useCanCallLlm(anthropicApiKey);
+  // A saved key or a usable server key; unknown status lets the server answer
+  const canCallLlm = useHasApiKey();
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<TopicNode, CausalQuestion[]>();
@@ -65,7 +64,6 @@ export default function QuestionsPage() {
         manualTopic.trim(),
         `manual-${Date.now()}`
       );
-      setQuestions(prev => [...prev, ...newQuestions]);
       addQuestions(newQuestions);
       setManualTopic('');
     } catch (err) {
@@ -82,7 +80,6 @@ export default function QuestionsPage() {
 
     try {
       const newQuestions = await generateQuestionsForTopic(topicName, topicId);
-      setQuestions(prev => [...prev, ...newQuestions]);
       addQuestions(newQuestions);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate questions');
@@ -105,7 +102,6 @@ export default function QuestionsPage() {
       try {
         setGeneratingTopicId(topic.id);
         const newQuestions = await generateQuestionsForTopic(topic.name, topic.id);
-        setQuestions(prev => [...prev, ...newQuestions]);
         addQuestions(newQuestions);
       } catch (err) {
         failures.push(`${topic.name}: ${errorMessage(err)}`);
@@ -137,7 +133,6 @@ export default function QuestionsPage() {
       processor: (topic, signal) =>
         generateQuestions(topic, usePipelineStore.getState().questions.map((q) => q.text), { signal }),
       onItemComplete: (_, result) => {
-        setQuestions((prev) => [...prev, ...result]);
         addQuestions(result);
       },
       getItemLabel: (topic) => topic.name,
@@ -326,8 +321,8 @@ export default function QuestionsPage() {
                 <div className="text-xs text-gray-500">Questions</div>
               </div>
               <div className="bg-gray-800 rounded p-2 text-center">
-                <div className="text-xl font-bold text-white">{pipelineQuestions.length}</div>
-                <div className="text-xs text-gray-500">In Pipeline</div>
+                <div className="text-xl font-bold text-white">{new Set(questions.map((q) => q.topicId).filter(Boolean)).size}</div>
+                <div className="text-xs text-gray-500">Topics covered</div>
               </div>
             </div>
           </div>

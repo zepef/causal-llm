@@ -5,28 +5,31 @@ import { NextRequest, NextResponse } from 'next/server';
 import { llmErrorResponse } from '@/lib/llm/errors';
 import { z } from 'zod';
 import { createJsonMessage, DEFAULT_MODEL } from '@/lib/llm/anthropic';
+import { tripleExtractionSchema, batchTripleExtractionSchema } from '@/lib/llm/schemas';
 import { llmRequestOptionsShape } from '@/lib/llm/models';
+import { getUserApiKey } from '@/lib/api-key';
 import {
   tripleExtractionPrompt,
   TRIPLE_EXTRACTION_SYSTEM,
   batchTripleExtractionPrompt,
-  type TripleExtractionResponse,
-  type BatchTripleExtractionResponse,
 } from '@/lib/llm/prompts/triple-extraction';
 import { normalizeConceptName, generateEdgeId } from '@/lib/graph/CausalGraph';
 
 // Request validation schema for single statement
 const singleRequestSchema = z.object({
-  statement: z.string().min(1, 'Statement is required'),
-  statementId: z.string().optional(),
-  projectId: z.string().optional(),
+  statement: z.string().trim().min(1, 'Statement is required').max(2000),
+  statementId: z.string().max(200).optional(),
+  projectId: z.string().max(100).optional(),
   ...llmRequestOptionsShape,
 });
 
 // Request validation schema for batch extraction
 const batchRequestSchema = z.object({
-  statements: z.array(z.string().min(1)).min(1, 'At least one statement is required'),
-  projectId: z.string().optional(),
+  statements: z
+    .array(z.string().trim().min(1).max(2000))
+    .min(1, 'At least one statement is required')
+    .max(50),
+  projectId: z.string().max(100).optional(),
   ...llmRequestOptionsShape,
 });
 
@@ -36,23 +39,23 @@ export async function POST(request: NextRequest) {
 
     // Check if batch or single request
     if (Array.isArray(body.statements)) {
-      return await handleBatchExtraction(body, request.signal);
+      return await handleBatchExtraction(body, request.signal, getUserApiKey(request));
     } else {
-      return await handleSingleExtraction(body, request.signal);
+      return await handleSingleExtraction(body, request.signal, getUserApiKey(request));
     }
   } catch (error) {
     return llmErrorResponse(error, 'Failed to extract triples');
   }
 }
 
-async function handleSingleExtraction(body: unknown, signal: AbortSignal) {
-  const { statement, statementId, apiKey, model, maxTokens } = singleRequestSchema.parse(body);
+async function handleSingleExtraction(body: unknown, signal: AbortSignal, apiKey: string | undefined) {
+  const { statement, statementId, model, maxTokens } = singleRequestSchema.parse(body);
 
   // Generate the prompt
   const prompt = tripleExtractionPrompt(statement);
 
   // Call Claude API with optional API key
-  const response = await createJsonMessage<TripleExtractionResponse>(prompt, {
+  const response = await createJsonMessage(prompt, tripleExtractionSchema, {
     model: model ?? DEFAULT_MODEL,
     systemPrompt: TRIPLE_EXTRACTION_SYSTEM,
     apiKey,
@@ -103,14 +106,14 @@ async function handleSingleExtraction(body: unknown, signal: AbortSignal) {
   });
 }
 
-async function handleBatchExtraction(body: unknown, signal: AbortSignal) {
-  const { statements, apiKey, model, maxTokens } = batchRequestSchema.parse(body);
+async function handleBatchExtraction(body: unknown, signal: AbortSignal, apiKey: string | undefined) {
+  const { statements, model, maxTokens } = batchRequestSchema.parse(body);
 
   // Generate the batch prompt
   const prompt = batchTripleExtractionPrompt(statements);
 
   // Call Claude API with optional API key
-  const response = await createJsonMessage<BatchTripleExtractionResponse>(prompt, {
+  const response = await createJsonMessage(prompt, batchTripleExtractionSchema, {
     model: model ?? DEFAULT_MODEL,
     systemPrompt: TRIPLE_EXTRACTION_SYSTEM,
     apiKey,

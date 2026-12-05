@@ -157,20 +157,26 @@ class Params {
   private n = 0;
   constructor(private seed: number) {}
 
-  glorot(shape: number[]): tf.Variable {
-    const v = tf.variable(tf.initializers.glorotUniform({ seed: this.seed + this.n++ }).apply(shape) as tf.Tensor);
+  /**
+   * tf.variable() shares the initial tensor's data and adds a reference to
+   * it: unless that tensor is disposed, variable.dispose() never frees the
+   * memory and every model leaks its weights.
+   */
+  private own(initialValue: tf.Tensor): tf.Variable {
+    const v = tf.variable(initialValue);
+    initialValue.dispose();
     this.vars.push(v);
     return v;
+  }
+
+  glorot(shape: number[]): tf.Variable {
+    return this.own(tf.initializers.glorotUniform({ seed: this.seed + this.n++ }).apply(shape) as tf.Tensor);
   }
   normal(shape: number[], std = 0.02): tf.Variable {
-    const v = tf.variable(tf.randomNormal(shape, 0, std, 'float32', this.seed + this.n++));
-    this.vars.push(v);
-    return v;
+    return this.own(tf.randomNormal(shape, 0, std, 'float32', this.seed + this.n++));
   }
   const(shape: number[], value: number): tf.Variable {
-    const v = tf.variable(tf.fill(shape, value));
-    this.vars.push(v);
-    return v;
+    return this.own(tf.fill(shape, value));
   }
   dispose(): void {
     for (const v of this.vars) v.dispose();

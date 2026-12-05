@@ -45,6 +45,18 @@ export interface PathExplanation {
  * - Graph metrics and statistics
  * - Serialization/deserialization
  */
+/** Small seeded PRNG (mulberry32), for reproducible graph algorithms. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export class CausalGraph {
   private nodes: Map<string, CausalNode>;
   private edges: Map<string, CausalEdge>;
@@ -339,44 +351,74 @@ export class CausalGraph {
   }
 
   /**
-   * Simple directed paths through allowed edges (DFS), shortest first.
-   * maxDepth bounds the number of nodes on a path; maxPaths bounds the result,
-   * since the number of paths grows exponentially with graph density.
+   * Simple directed paths through allowed edges, shortest first.
+   * maxDepth bounds the number of nodes on a path; maxPaths bounds the result
+   * and maxSteps the work, since the number of paths grows exponentially with
+   * graph density.
    */
   findCausalPaths(
     fromId: string,
     toId: string,
     maxDepth: number = 10,
-    options?: TraversalOptions & { maxPaths?: number }
+    options?: TraversalOptions & { maxPaths?: number; maxSteps?: number }
   ): string[][] {
     if (!this.hasNode(fromId) || !this.hasNode(toId)) return [];
     if (fromId === toId) return [[fromId]];
 
     const allowed = edgePredicate(options);
     const maxPaths = options?.maxPaths ?? 200;
-    const paths: string[][] = [];
-    const path = [fromId];
-    const onPath = new Set(path);
+    const maxSteps = options?.maxSteps ?? 200_000;
+    const maxEdges = maxDepth - 1;
 
-    const dfs = (current: string) => {
-      if (paths.length >= maxPaths) return;
+    // Simple paths can be exponential in number. Paths are produced by
+    // increasing length (iterative deepening), pruned with each node's distance
+    // to the target, and the search stops after maxPaths paths or maxSteps
+    // steps: a dense graph cannot freeze the page, and a truncated result
+    // still holds the most direct paths.
+    const distToTarget = new Map<string, number>([[toId, 0]]);
+    const queue = [toId];
+    while (queue.length > 0) {
+      const node = queue.shift()!;
+      const d = distToTarget.get(node)!;
+      for (const parent of this.allowedInNeighbors(node, allowed)) {
+        if (!distToTarget.has(parent)) {
+          distToTarget.set(parent, d + 1);
+          queue.push(parent);
+        }
+      }
+    }
+    const shortest = distToTarget.get(fromId);
+    if (shortest === undefined) return [];
+
+    const paths: string[][] = [];
+    let steps = 0;
+
+    // Collect the simple paths of exactly `length` edges
+    const dfs = (current: string, path: string[], onPath: Set<string>, length: number) => {
+      if (paths.length >= maxPaths || ++steps > maxSteps) return;
+      const used = path.length - 1;
       if (current === toId) {
-        paths.push([...path]);
+        if (used === length) paths.push([...path]);
         return;
       }
-      if (path.length >= maxDepth) return;
       for (const next of this.allowedOutNeighbors(current, allowed)) {
-        if (onPath.has(next)) continue;
+        const remaining = distToTarget.get(next);
+        if (remaining === undefined || onPath.has(next)) continue;
+        if (used + 1 + remaining > length) continue;
         onPath.add(next);
         path.push(next);
-        dfs(next);
+        dfs(next, path, onPath, length);
         path.pop();
         onPath.delete(next);
       }
     };
-    dfs(fromId);
 
-    return paths.sort((a, b) => a.length - b.length);
+    for (let length = shortest; length <= maxEdges; length++) {
+      if (paths.length >= maxPaths || steps > maxSteps) break;
+      dfs(fromId, [fromId], new Set<string>([fromId]), length);
+    }
+
+    return paths;
   }
 
   /** Ancestors with no allowed incoming edge. */
@@ -789,9 +831,16 @@ export class CausalGraph {
    * Nodes adopt the label that most of their neighbors have
    * @param maxIterations - Maximum iterations (default 100)
    */
-  detectCommunities(maxIterations: number = 100): Community[] {
-    const nodes = this.getAllNodes();
+  detectCommunities(maxIterations: number = 100, seed: number = 42): Community[] {
+    // Sorted ids and a seeded shuffle make the result the same for the same
+    // graph, so communities (and their colours) do not change on recompute.
+    const byId = (a: CausalNode, b: CausalNode) => {
+      if (a.id === b.id) return 0;
+      return a.id < b.id ? -1 : 1;
+    };
+    const nodes = [...this.getAllNodes()].sort(byId);
     if (nodes.length === 0) return [];
+    const random = mulberry32(seed);
 
     // Initialize: each node in its own community
     const labels = new Map<string, number>();
@@ -805,8 +854,13 @@ export class CausalGraph {
       changed = false;
       iteration++;
 
-      // Process nodes in random order for better convergence
-      const shuffledNodes = [...nodes].sort(() => Math.random() - 0.5);
+      // Process nodes in a (seeded) random order for better convergence.
+      // Fisher-Yates: sorting with a random comparator is biased.
+      const shuffledNodes = [...nodes];
+      for (let i = shuffledNodes.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [shuffledNodes[i], shuffledNodes[j]] = [shuffledNodes[j], shuffledNodes[i]];
+      }
 
       for (const node of shuffledNodes) {
         const neighbors = this.getAllNeighbors(node.id);
@@ -819,13 +873,16 @@ export class CausalGraph {
           labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
         }
 
-        // Find the most frequent label
+        // Find the most frequent label. On a tie, keep the current label if it
+        // is among the best (avoids oscillation), else take the smallest.
+        const currentLabel = labels.get(node.id)!;
         let maxCount = 0;
-        let maxLabel = labels.get(node.id)!;
-        for (const [label, count] of labelCounts) {
-          if (count > maxCount) {
-            maxCount = count;
-            maxLabel = label;
+        for (const count of labelCounts.values()) maxCount = Math.max(maxCount, count);
+        let maxLabel = currentLabel;
+        if (labelCounts.get(currentLabel) !== maxCount) {
+          maxLabel = Infinity;
+          for (const [label, count] of labelCounts) {
+            if (count === maxCount && label < maxLabel) maxLabel = label;
           }
         }
 
@@ -1040,6 +1097,16 @@ export class CausalGraph {
     this.adjacencyList.clear();
     this.reverseAdjacencyList.clear();
     this.edgeIndex.clear();
+  }
+
+  /**
+   * Return a new reference that shares this graph's storage, in O(1).
+   * State stores call it after a mutation so that subscribers and memos keyed
+   * on the graph reference see the change (Immer cannot track class
+   * instances). The previous reference stays usable and sees the same data.
+   */
+  withNewIdentity(): CausalGraph {
+    return Object.assign(Object.create(CausalGraph.prototype), this) as CausalGraph;
   }
 
   /**

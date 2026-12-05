@@ -3,9 +3,8 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useHasApiKey } from '@/stores/settingsStore';
 import { usePipelineRunner } from '@/hooks/usePipelineRunner';
-import { useServerKeyStatus } from '@/hooks/useServerKeyStatus';
 import { ProjectManager } from '@/components/ui/ProjectManager';
 
 interface ModuleCard {
@@ -81,10 +80,8 @@ export default function DashboardPage() {
   const triples = usePipelineStore((s) => s.triples);
 
   // Settings
-  const anthropicApiKey = useSettingsStore((s) => s.anthropicApiKey);
-  const serverKey = useServerKeyStatus();
-  // Unknown status (loading / unreachable): let the server answer.
-  const hasUsableKey = Boolean(anthropicApiKey) || serverKey === null || serverKey.serverKeyUsable;
+  // A saved key or a usable server key; unknown status lets the server answer
+  const hasUsableKey = useHasApiKey();
 
   // Pipeline runner
   const {
@@ -265,7 +262,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Project Management */}
-      <div className="mb-8">
+      <div id="projects" className="mb-8 scroll-mt-4">
         <ProjectManager />
       </div>
 

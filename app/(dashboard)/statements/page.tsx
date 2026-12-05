@@ -2,8 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore } from '@/stores/settingsStore';
-import { useCanCallLlm } from '@/hooks/useServerKeyStatus';
+import { useHasApiKey } from '@/stores/settingsStore';
 import { generateStatements } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
@@ -33,7 +32,6 @@ const getConfidenceLabel = (confidence: number): string => {
 export default function StatementsPage() {
   const [manualQuestion, setManualQuestion] = useState('');
   const [selectedQuestionIds, setSelectedQuestionIds] = useState<Set<string>>(new Set());
-  const [statements, setStatements] = useState<CausalStatement[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [generatingQuestionId, setGeneratingQuestionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,12 +39,13 @@ export default function StatementsPage() {
 
   // Pipeline store
   const pipelineQuestions = usePipelineStore((state) => state.questions);
-  const pipelineStatements = usePipelineStore((state) => state.statements);
+  // Statements live in the pipeline store only, so generated ones are never
+  // requested twice, even after navigating away and back
+  const statements = usePipelineStore((state) => state.statements);
   const addStatements = usePipelineStore((state) => state.addStatements);
 
-  // Settings store - get API key
-  const anthropicApiKey = useSettingsStore((state) => state.anthropicApiKey);
-  const canCallLlm = useCanCallLlm(anthropicApiKey);
+  // A saved key or a usable server key; unknown status lets the server answer
+  const canCallLlm = useHasApiKey();
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<CausalQuestion, CausalStatement[]>();
@@ -70,7 +69,6 @@ export default function StatementsPage() {
         manualQuestion.trim(),
         `manual-${Date.now()}`
       );
-      setStatements(prev => [...prev, ...newStatements]);
       addStatements(newStatements);
       setManualQuestion('');
     } catch (err) {
@@ -87,7 +85,6 @@ export default function StatementsPage() {
 
     try {
       const newStatements = await generateStatementsForQuestion(questionText, questionId);
-      setStatements(prev => [...prev, ...newStatements]);
       addStatements(newStatements);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate statements');
@@ -110,7 +107,6 @@ export default function StatementsPage() {
       try {
         setGeneratingQuestionId(question.id);
         const newStatements = await generateStatementsForQuestion(question.text, question.id);
-        setStatements(prev => [...prev, ...newStatements]);
         addStatements(newStatements);
       } catch (err) {
         failures.push(`${question.text.slice(0, 60)}: ${errorMessage(err)}`);
@@ -140,7 +136,6 @@ export default function StatementsPage() {
       items: questionsWithoutStatements,
       processor: (question, signal) => generateStatements(question, { signal }),
       onItemComplete: (_, result) => {
-        setStatements((prev) => [...prev, ...result]);
         addStatements(result);
       },
       getItemLabel: (q) => q.text.slice(0, 50) + '...',
@@ -340,8 +335,8 @@ export default function StatementsPage() {
                 <div className="text-xs text-gray-500">Statements</div>
               </div>
               <div className="bg-gray-800 rounded p-2 text-center">
-                <div className="text-xl font-bold text-white">{pipelineStatements.length}</div>
-                <div className="text-xs text-gray-500">In Pipeline</div>
+                <div className="text-xl font-bold text-white">{new Set(statements.map((s) => s.questionId).filter(Boolean)).size}</div>
+                <div className="text-xs text-gray-500">Questions covered</div>
               </div>
             </div>
             <div className="mt-2 text-xs text-gray-500">

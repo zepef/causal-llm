@@ -16,7 +16,9 @@ function call() {
   return POST(
     new NextRequest('http://localhost/api/llm/statements', {
       method: 'POST',
-      body: JSON.stringify({ question: 'Why?', apiKey: 'sk-test' }),
+      body: JSON.stringify({ question: 'Why?' }),
+      // The user's key travels in its httpOnly cookie, never in the body
+      headers: { Cookie: 'democritus_api_key=sk-test' },
     })
   );
 }

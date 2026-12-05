@@ -271,6 +271,9 @@ export default function ManifoldPage() {
   const edgeCount = graph.getEdgeCount();
   const hasPipelineData = pipelineTriples.length > 0;
 
+  // Counting triangles walks every node's neighbourhood: once per graph change
+  const graphStats = useMemo(() => graph.getStats(), [graph]);
+
   return (
     <div className="h-full flex gap-4">
       {/* Main Visualization Area */}
@@ -554,13 +557,13 @@ export default function ManifoldPage() {
                 </div>
                 <div>
                   <div className="text-2xl font-bold text-white">
-                    {graph.getStats().triangleCount}
+                    {graphStats.triangleCount}
                   </div>
                   <div className="text-xs text-gray-500">Triangles</div>
                 </div>
                 <div>
                   <div className="text-2xl font-bold text-white">
-                    {graph.getStats().avgDegree.toFixed(1)}
+                    {graphStats.avgDegree.toFixed(1)}
                   </div>
                   <div className="text-xs text-gray-500">Avg Degree</div>
                 </div>

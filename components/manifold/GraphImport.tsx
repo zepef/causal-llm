@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
 import { useEmbeddingStore } from '@/stores/embeddingStore';
+import { sanitizeGraphData } from '@/lib/graph/sanitize';
 import type { SerializedGraph, CausalNode, CausalEdge, RelationType, NodeType } from '@/types/graph';
 
 type ImportMode = 'replace' | 'merge';
@@ -17,7 +18,8 @@ const VALID_NODE_TYPES: NodeType[] = ['concept', 'topic', 'question', 'statement
 
 export function GraphImport() {
   const [isImporting, setIsImporting] = useState(false);
-  const [importMode, setImportMode] = useState<ImportMode>('replace');
+  // Merge by default: replacing discards the graph on screen
+  const [importMode, setImportMode] = useState<ImportMode>('merge');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -27,8 +29,23 @@ export function GraphImport() {
   const setEmbeddings = useEmbeddingStore((state) => state.setEmbeddings);
   const setUMAP3D = useEmbeddingStore((state) => state.setUMAP3D);
 
-  const handleImport = useCallback((nodes: CausalNode[], edges: CausalEdge[]) => {
+  const handleImport = useCallback((rawNodes: CausalNode[], rawEdges: CausalEdge[]) => {
+    // Validate before touching the stores: the parsers pass through duplicate
+    // ids, dangling edges and non-string fields, which made loadGraph throw
+    // halfway through and left a wiped, half-loaded graph.
+    const { nodes, edges, skippedNodes, skippedEdges } = sanitizeGraphData(rawNodes, rawEdges);
+    if (nodes.length === 0) {
+      throw new Error('No valid nodes found in the imported file');
+    }
+
     if (importMode === 'replace') {
+      const current = useGraphStore.getState().graph.getNodeCount();
+      if (
+        current > 0 &&
+        !window.confirm(`Replace the current graph (${current} nodes) with the imported file? The current graph will be lost.`)
+      ) {
+        return;
+      }
       loadGraph({ nodes, edges });
     } else {
       mergeGraph({ nodes, edges });
@@ -64,7 +81,10 @@ export function GraphImport() {
       setUMAP3D(projections);
     }
 
-    setSuccess(`Imported ${nodes.length} nodes and ${edges.length} edges`);
+    const skipped = skippedNodes + skippedEdges > 0
+      ? ` (skipped ${skippedNodes} invalid nodes, ${skippedEdges} invalid edges)`
+      : '';
+    setSuccess(`Imported ${nodes.length} nodes and ${edges.length} edges${skipped}`);
     setTimeout(() => setSuccess(null), 3000);
   }, [importMode, loadGraph, mergeGraph, setEmbeddings, setUMAP3D]);
 
