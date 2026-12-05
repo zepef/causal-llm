@@ -3,6 +3,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
+import { FAST_MODEL } from '@/lib/llm/models';
 
 export async function POST(request: NextRequest) {
   try {
@@ -22,8 +23,8 @@ export async function POST(request: NextRequest) {
 
     // Make a minimal API call to test the key
     await anthropic.messages.create({
-      model: 'claude-3-5-haiku-20241022',
-      max_tokens: 10,
+      model: FAST_MODEL,
+      max_tokens: 64,
       messages: [{ role: 'user', content: 'Hi' }],
     });
 

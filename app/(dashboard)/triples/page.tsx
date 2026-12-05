@@ -2,7 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { getLlmRequestOptions } from '@/stores/settingsStore';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalTriple, CausalStatement, RelationType } from '@/types/graph';
@@ -65,9 +65,6 @@ export default function TriplesPage() {
   const pipelineTriples = usePipelineStore((state) => state.triples);
   const addTriples = usePipelineStore((state) => state.addTriples);
 
-  // Settings store - get API key
-  const anthropicApiKey = useSettingsStore((state) => state.anthropicApiKey);
-
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<CausalStatement, { triples: ExtractedTriple[]; concepts: ExtractedConcept[] }>();
 
@@ -82,7 +79,7 @@ export default function TriplesPage() {
       body: JSON.stringify({
         statement: statementText,
         statementId,
-        apiKey: anthropicApiKey || undefined,
+        ...getLlmRequestOptions(),
       }),
     });
 
@@ -112,7 +109,7 @@ export default function TriplesPage() {
       triples: extractedTriples,
       concepts: data.concepts,
     };
-  }, [anthropicApiKey]);
+  }, []);
 
   // Handle manual statement submission
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -138,6 +135,7 @@ export default function TriplesPage() {
         relation: t.relation,
         target: t.target,
         confidence: t.confidence,
+        statementId: t.statementId,
       })));
       setManualStatement('');
     } catch (err) {
@@ -165,6 +163,7 @@ export default function TriplesPage() {
         relation: t.relation,
         target: t.target,
         confidence: t.confidence,
+        statementId: t.statementId,
       })));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to extract triples');
@@ -197,6 +196,7 @@ export default function TriplesPage() {
           relation: t.relation,
           target: t.target,
           confidence: t.confidence,
+          statementId: t.statementId,
         })));
       } catch (err) {
         console.error(`Failed to extract for statement:`, err);
@@ -234,6 +234,7 @@ export default function TriplesPage() {
             relation: t.relation,
             target: t.target,
             confidence: t.confidence,
+            statementId: t.statementId,
           }))
         );
       },

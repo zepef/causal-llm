@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createJsonMessage, DEFAULT_MODEL } from '@/lib/llm/anthropic';
+import { llmRequestOptionsShape } from '@/lib/llm/models';
 import {
   statementGenerationPrompt,
   STATEMENT_GENERATION_SYSTEM,
@@ -16,23 +17,23 @@ const requestSchema = z.object({
   context: z.string().optional(),
   questionId: z.string().optional(),
   projectId: z.string().optional(),
-  apiKey: z.string().optional(),
+  ...llmRequestOptionsShape,
 });
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { question, context, questionId, apiKey } = requestSchema.parse(body);
+    const { question, context, questionId, apiKey, model, maxTokens } = requestSchema.parse(body);
 
     // Generate the prompt
     const prompt = statementGenerationPrompt(question, context);
 
     // Call Claude API with optional API key
     const response = await createJsonMessage<StatementGenerationResponse>(prompt, {
-      model: DEFAULT_MODEL,
+      model: model ?? DEFAULT_MODEL,
       systemPrompt: STATEMENT_GENERATION_SYSTEM,
-      temperature: 0.7,
       apiKey,
+      maxTokens,
     });
 
     // Add IDs to statements

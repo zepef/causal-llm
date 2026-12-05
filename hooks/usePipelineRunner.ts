@@ -3,7 +3,7 @@
 
 import { useCallback, useState } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useSettingsStore, getLlmRequestOptions } from '@/stores/settingsStore';
 import type { TopicNode, CausalQuestion, CausalStatement, CausalTriple, RelationType } from '@/types/graph';
 
 interface PipelineRunnerState {
@@ -35,7 +35,6 @@ export function usePipelineRunner() {
   const setStage = usePipelineStore((s) => s.setStage);
 
   // Settings
-  const anthropicApiKey = useSettingsStore((s) => s.anthropicApiKey);
   const maxTopicDepth = useSettingsStore((s) => s.maxTopicDepth);
   const questionsPerTopic = useSettingsStore((s) => s.questionsPerTopic);
   const statementsPerQuestion = useSettingsStore((s) => s.statementsPerQuestion);
@@ -98,7 +97,7 @@ export function usePipelineRunner() {
               topic: current.name,
               depth: current.depth,
               maxDepth: maxTopicDepth,
-              apiKey: anthropicApiKey || undefined,
+              ...getLlmRequestOptions(),
             }),
           });
 
@@ -167,7 +166,7 @@ export function usePipelineRunner() {
               topic: topic.name,
               topicId: topic.id,
               existingQuestions: allQuestions.map(q => q.text),
-              apiKey: anthropicApiKey || undefined,
+              ...getLlmRequestOptions(),
             }),
           });
 
@@ -222,7 +221,7 @@ export function usePipelineRunner() {
             body: JSON.stringify({
               question: question.text,
               questionId: question.id,
-              apiKey: anthropicApiKey || undefined,
+              ...getLlmRequestOptions(),
             }),
           });
 
@@ -282,7 +281,7 @@ export function usePipelineRunner() {
             body: JSON.stringify({
               statement: statement.text,
               statementId: statement.id,
-              apiKey: anthropicApiKey || undefined,
+              ...getLlmRequestOptions(),
             }),
           });
 
@@ -298,6 +297,7 @@ export function usePipelineRunner() {
               relation: t.relation,
               target: t.target,
               confidence: t.confidence,
+              statementId: statement.id,
             }));
 
             allTriples.push(...triples);
@@ -341,7 +341,6 @@ export function usePipelineRunner() {
       return false;
     }
   }, [
-    anthropicApiKey,
     maxTopicDepth,
     questionsPerTopic,
     statementsPerQuestion,
