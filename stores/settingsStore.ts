@@ -78,6 +78,8 @@ async function migrateLegacyKey(): Promise<ApiKeyStatus | null> {
 interface SettingsState {
   // API key availability (not persisted, always read from the server)
   apiKeyStatus: ApiKeyStatus | null;
+  /** Why the last status request failed; null once a status was read */
+  apiKeyStatusError: string | null;
 
   // LLM Settings
   llmModel: LlmModelId;
@@ -162,6 +164,7 @@ export const useSettingsStore = create<SettingsState>()(
     (set) => ({
       ...defaultSettings,
       apiKeyStatus: null,
+      apiKeyStatusError: null,
 
       refreshApiKeyStatus: async () => {
         // One migration at a time (effects can run twice in development)
@@ -170,13 +173,15 @@ export const useSettingsStore = create<SettingsState>()(
         });
         const migrated = await legacyMigration;
         if (migrated) {
-          set({ apiKeyStatus: migrated });
+          set({ apiKeyStatus: migrated, apiKeyStatusError: null });
           return;
         }
         try {
-          set({ apiKeyStatus: await readStatus(await fetch('/api/settings/api-key')) });
+          set({ apiKeyStatus: await readStatus(await fetch('/api/settings/api-key')), apiKeyStatusError: null });
         } catch (error) {
           console.error('Failed to read API key status:', error);
+          // Keep the last known status, but stop showing "checking" forever
+          set({ apiKeyStatusError: error instanceof Error ? error.message : 'Request failed' });
         }
       },
       saveApiKey: async (key) => {
@@ -185,10 +190,13 @@ export const useSettingsStore = create<SettingsState>()(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ apiKey: key }),
         }));
-        set({ apiKeyStatus: status });
+        set({ apiKeyStatus: status, apiKeyStatusError: null });
       },
       removeApiKey: async () => {
-        set({ apiKeyStatus: await readStatus(await fetch('/api/settings/api-key', { method: 'DELETE' })) });
+        set({
+          apiKeyStatus: await readStatus(await fetch('/api/settings/api-key', { method: 'DELETE' })),
+          apiKeyStatusError: null,
+        });
       },
       setLlmModel: (model) => set({ llmModel: model }),
       setMaxTokens: (tokens) => set({ maxTokens: clampMaxTokens(tokens) }),
@@ -210,8 +218,9 @@ export const useSettingsStore = create<SettingsState>()(
       migrate: (persisted, version) => migrateSettings(persisted, version) as SettingsState,
       // Only preferences are stored; the key status always comes from the server
       partialize: (state) => {
-        const { apiKeyStatus, ...rest } = state;
+        const { apiKeyStatus, apiKeyStatusError, ...rest } = state;
         void apiKeyStatus;
+        void apiKeyStatusError;
         return rest;
       },
     }

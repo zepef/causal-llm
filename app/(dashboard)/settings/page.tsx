@@ -12,8 +12,8 @@ import { LLM_MODELS, MIN_MAX_TOKENS, MAX_MAX_TOKENS, type LlmModelId } from '@/l
 type KeyActionStatus = 'idle' | 'busy' | 'success' | 'error';
 type ServerKeyStatus = ReturnType<typeof useServerKeyStatus>;
 
-function keyStatusText(status: ApiKeyStatus | null): string {
-  if (status === null) return 'Checking key status...';
+function keyStatusText(status: ApiKeyStatus | null, error: string | null): string {
+  if (status === null) return error ? `Could not read the key status: ${error}` : 'Checking key status...';
   if (status.userKey) return `A key ending in ${status.hint} is saved for this browser.`;
   if (status.serverKey) return 'No key saved here: the server key (ANTHROPIC_API_KEY) is used.';
   return 'No API key configured.';
@@ -42,6 +42,8 @@ export default function SettingsPage() {
 
   const {
     apiKeyStatus,
+    apiKeyStatusError,
+    refreshApiKeyStatus,
     llmModel,
     maxTokens,
     llmConcurrency,
@@ -110,7 +112,10 @@ export default function SettingsPage() {
       return 'Saved API key removed';
     });
 
-  const hasUsableKey = !!apiKeyStatus && (apiKeyStatus.userKey || apiKeyStatus.serverKey);
+  // Unknown because the status request failed: let the Test button ask the server
+  const hasUsableKey = apiKeyStatus
+    ? apiKeyStatus.userKey || apiKeyStatus.serverKey
+    : apiKeyStatusError !== null;
 
   if (!mounted) {
     return (
@@ -140,7 +145,14 @@ export default function SettingsPage() {
             <label className="block text-sm font-medium text-gray-300 mb-2">
               Anthropic API Key
             </label>
-            <p className="mb-3 text-sm text-gray-400">{keyStatusText(apiKeyStatus)}</p>
+            <p className="mb-3 text-sm text-gray-400">
+              {keyStatusText(apiKeyStatus, apiKeyStatusError)}
+              {apiKeyStatusError && (
+                <button onClick={() => refreshApiKeyStatus()} className="ml-2 text-blue-400 hover:underline">
+                  Retry
+                </button>
+              )}
+            </p>
             <div className="flex gap-2">
               <div className="relative flex-1">
                 <input

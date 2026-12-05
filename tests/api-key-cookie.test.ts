@@ -14,11 +14,11 @@ import { DELETE, GET, POST } from '@/app/api/settings/api-key/route';
 type ErrorCtor = new (status: number | undefined, message?: string) => Error;
 const sdk = Anthropic as unknown as Record<'AuthenticationError' | 'APIError', ErrorCtor>;
 
-function request(method: string, body?: unknown, cookie?: string) {
+function request(method: string, body?: unknown, cookie?: string, headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost/api/settings/api-key', {
     method,
     body: body === undefined ? undefined : JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...headers },
   });
 }
 
@@ -61,8 +61,29 @@ describe('API key cookie route', () => {
     body = await (await GET(request('GET'))).json();
     expect(body).toMatchObject({ userKey: false, hint: null });
 
-    const res = await DELETE();
+    const res = await DELETE(request('DELETE'));
     expect(res.cookies.get('democritus_api_key')?.value).toBe('');
+  });
+
+  it('refuses cross-origin requests and non-JSON bodies before checking the key', async () => {
+    let res = await POST(request('POST', { apiKey: 'sk-ant-evil' }, undefined, { Origin: 'https://evil.example' }));
+    expect(res.status).toBe(403);
+    res = await POST(request('POST', { apiKey: 'sk-ant-evil' }, undefined, { 'Sec-Fetch-Site': 'cross-site' }));
+    expect(res.status).toBe(403);
+    res = await POST(request('POST', { apiKey: 'sk-ant-evil' }, undefined, { 'Content-Type': 'text/plain' }));
+    expect(res.status).toBe(415);
+    res = await DELETE(request('DELETE', undefined, undefined, { Origin: 'https://evil.example' }));
+    expect(res.status).toBe(403);
+    expect(res.cookies.get('democritus_api_key')).toBeUndefined();
+    expect(listMock).not.toHaveBeenCalled();
+
+    // The app's own pages are accepted
+    listMock.mockResolvedValueOnce({ data: [] });
+    res = await POST(request('POST', { apiKey: 'sk-ant-secret-1234' }, undefined, {
+      Origin: 'http://localhost',
+      'Sec-Fetch-Site': 'same-origin',
+    }));
+    expect(res.status).toBe(200);
   });
 
   it('counts the server key only where it may be spent for the caller', async () => {

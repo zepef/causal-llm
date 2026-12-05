@@ -8,6 +8,7 @@ import {
   API_KEY_COOKIE_MAX_AGE,
   API_KEY_MAX_LENGTH,
   getUserApiKey,
+  isSameOriginRequest,
   keyHint,
   serverApiKeyUsable,
 } from '@/lib/api-key';
@@ -26,7 +27,19 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(status(getUserApiKey(request)));
 }
 
+function crossOriginResponse() {
+  return NextResponse.json({ error: 'Cross-origin requests are not allowed' }, { status: 403 });
+}
+
 export async function POST(request: NextRequest) {
+  if (!isSameOriginRequest(request)) return crossOriginResponse();
+  // JSON only: a form posted from another site cannot send this content type
+  // without a CORS preflight, which this route never answers
+  const contentType = request.headers.get('content-type') ?? '';
+  if (!/^application\/json\b/i.test(contentType)) {
+    return NextResponse.json({ error: 'Content-Type must be application/json' }, { status: 415 });
+  }
+
   const body = await request.json().catch(() => null);
   const raw: unknown = body?.apiKey;
   const apiKey = typeof raw === 'string' ? raw.trim() : '';
@@ -51,7 +64,8 @@ export async function POST(request: NextRequest) {
   return response;
 }
 
-export async function DELETE() {
+export async function DELETE(request: NextRequest) {
+  if (!isSameOriginRequest(request)) return crossOriginResponse();
   const response = NextResponse.json(status(undefined));
   response.cookies.set(API_KEY_COOKIE, '', { httpOnly: true, sameSite: 'strict', path: '/api', maxAge: 0 });
   return response;

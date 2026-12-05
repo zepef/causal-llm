@@ -325,6 +325,12 @@ describe('bounded and reproducible algorithms', () => {
     expect(paths[0]).toEqual(['S', 'T']);
     for (let i = 1; i < paths.length; i++) expect(paths[i].length).toBeGreaterThanOrEqual(paths[i - 1].length);
     expect(g.findCausalPaths('S', 'X')).toEqual([]);
+
+    // Stopping at the step budget is reported, not only at the path budget
+    const bySteps = g.searchCausalPaths('S', 'T', 20, { maxPaths: 10_000, maxSteps: 500 });
+    expect(bySteps.paths.length).toBeLessThan(10_000);
+    expect(bySteps.truncated).toBe(true);
+    expect(g.searchCausalPaths('S', 'T', 2)).toEqual({ paths: [['S', 'T']], truncated: false });
   });
 
   it('detectCommunities gives the same result on every run', () => {

@@ -21,6 +21,28 @@ export function serverApiKeyUsable(): boolean {
   return Boolean(process.env.ANTHROPIC_API_KEY) && serverApiKeyAllowed();
 }
 
+/**
+ * Whether a state-changing request comes from this app's own pages.
+ * Browsers send Origin (and Sec-Fetch-Site) on cross-site POST and DELETE, so
+ * a page elsewhere cannot set or remove the key even if the SameSite cookie
+ * defence were bypassed. Requests without these headers are not from a
+ * browser and are let through.
+ */
+export function isSameOriginRequest(request: NextRequest): boolean {
+  const fetchSite = request.headers.get('sec-fetch-site');
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') return false;
+  const origin = request.headers.get('origin');
+  if (!origin) return true;
+  // Behind a reverse proxy the public host is in X-Forwarded-Host
+  const hosts = [request.headers.get('host'), request.headers.get('x-forwarded-host'), request.nextUrl.host];
+  try {
+    const originHost = new URL(origin).host;
+    return hosts.some((h) => h === originHost);
+  } catch {
+    return false;
+  }
+}
+
 /** Last four characters, enough to tell keys apart without revealing them. */
 export function keyHint(key: string): string {
   return key.length > 8 ? `…${key.slice(-4)}` : '…';

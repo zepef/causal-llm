@@ -390,9 +390,9 @@ export const useGraphStore = create<GraphState>()(
 
     queryPath: (fromId, toId, options) =>
       set((state) => {
-        const maxPaths = 200;
         // Shortest first; the shortest path is always the first entry.
-        const paths = state.graph.findCausalPaths(fromId, toId, 10, { ...options, maxPaths });
+        // truncated: the search stopped at its path or step budget.
+        const { paths, truncated } = state.graph.searchCausalPaths(fromId, toId, 10, { ...options, maxPaths: 200 });
         const explanations = paths.map((p) => state.graph.explainPath(p, options));
 
         const nodeIds = new Set(paths.flat());
@@ -409,7 +409,7 @@ export const useGraphStore = create<GraphState>()(
             e.steps.map(({ from, to, relations }) => ({ from, to, relations }))
           ),
           netPolarity: netPolarity(explanations.map((e) => e.polarity)),
-          truncated: paths.length >= maxPaths,
+          truncated,
         };
       }),
 

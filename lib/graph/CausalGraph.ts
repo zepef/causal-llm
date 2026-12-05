@@ -362,8 +362,21 @@ export class CausalGraph {
     maxDepth: number = 10,
     options?: TraversalOptions & { maxPaths?: number; maxSteps?: number }
   ): string[][] {
-    if (!this.hasNode(fromId) || !this.hasNode(toId)) return [];
-    if (fromId === toId) return [[fromId]];
+    return this.searchCausalPaths(fromId, toId, maxDepth, options).paths;
+  }
+
+  /**
+   * findCausalPaths, plus whether the search stopped early (maxPaths paths
+   * found, or maxSteps steps spent) so that more paths may exist.
+   */
+  searchCausalPaths(
+    fromId: string,
+    toId: string,
+    maxDepth: number = 10,
+    options?: TraversalOptions & { maxPaths?: number; maxSteps?: number }
+  ): { paths: string[][]; truncated: boolean } {
+    if (!this.hasNode(fromId) || !this.hasNode(toId)) return { paths: [], truncated: false };
+    if (fromId === toId) return { paths: [[fromId]], truncated: false };
 
     const allowed = edgePredicate(options);
     const maxPaths = options?.maxPaths ?? 200;
@@ -388,7 +401,7 @@ export class CausalGraph {
       }
     }
     const shortest = distToTarget.get(fromId);
-    if (shortest === undefined) return [];
+    if (shortest === undefined) return { paths: [], truncated: false };
 
     const paths: string[][] = [];
     let steps = 0;
@@ -418,7 +431,7 @@ export class CausalGraph {
       dfs(fromId, [fromId], new Set<string>([fromId]), length);
     }
 
-    return paths;
+    return { paths, truncated: paths.length >= maxPaths || steps > maxSteps };
   }
 
   /** Ancestors with no allowed incoming edge. */
