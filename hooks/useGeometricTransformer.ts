@@ -1,17 +1,13 @@
-// DEMOCRITUS - Hook for Geometric Transformer computation
-// Provides state management and API calls for embedding refinement
+// DEMOCRITUS - Hook for Geometric Transformer refinement
+// Trains the transformer on the current graph (server side) and applies the
+// refined embeddings only if they predict held-out links better than the
+// input embeddings. Refinement always starts from the input (semantic)
+// embeddings, never from a previous refinement.
 
 import { useState, useCallback } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
 import { useEmbeddingStore } from '@/stores/embeddingStore';
-
-interface TransformerConfig {
-  embeddingDim?: number;
-  hiddenDim?: number;
-  numHeads?: number;
-  numLayers?: number;
-  useLayerNorm?: boolean;
-}
+import type { RefinementReport } from '@/lib/embeddings/transformer';
 
 interface ComplexStats {
   numVertices: number;
@@ -22,13 +18,20 @@ interface ComplexStats {
   density: number;
 }
 
+export interface RefinementOutcome {
+  report: RefinementReport;
+  applied: boolean;
+}
+
 interface UseGeometricTransformerResult {
   isProcessing: boolean;
   progress: number;
   message: string;
   complexStats: ComplexStats | null;
+  outcome: RefinementOutcome | null;
   error: string | null;
-  processEmbeddings: (config?: TransformerConfig) => Promise<void>;
+  processEmbeddings: () => Promise<RefinementOutcome | null>;
+  revertToInput: () => void;
   reset: () => void;
 }
 
@@ -37,98 +40,86 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('');
   const [complexStats, setComplexStats] = useState<ComplexStats | null>(null);
+  const [outcome, setOutcome] = useState<RefinementOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Get graph and embedding data
   const graph = useGraphStore((state) => state.graph);
-  const embeddings = useEmbeddingStore((state) => state.embeddings);
   const setEmbeddings = useEmbeddingStore((state) => state.setEmbeddings);
 
-  const processEmbeddings = useCallback(
-    async (config?: TransformerConfig) => {
-      setIsProcessing(true);
-      setProgress(0);
-      setMessage('Preparing data...');
-      setError(null);
+  const processEmbeddings = useCallback(async (): Promise<RefinementOutcome | null> => {
+    setIsProcessing(true);
+    setProgress(10);
+    setMessage('Training on this graph (held-out link prediction)...');
+    setError(null);
 
-      try {
-        // Get nodes and edges from graph
-        const nodes = graph.getAllNodes();
-        const edges = graph.getAllEdges();
+    try {
+      const nodes = graph.getAllNodes();
+      const edges = graph.getAllEdges();
+      if (nodes.length < 2) throw new Error('Need at least 2 nodes for embedding refinement');
 
-        if (nodes.length < 2) {
-          throw new Error('Need at least 2 nodes for embedding refinement');
-        }
+      const current = Array.from(useEmbeddingStore.getState().embeddings.values());
+      const inputs: Record<string, number[]> = {};
+      for (const emb of current) inputs[emb.conceptId] = emb.sourceVector ?? emb.vector;
 
-        // Convert embeddings Map to object
-        const embeddingsObj: Record<string, number[]> = {};
-        for (const [conceptId, data] of embeddings) {
-          embeddingsObj[conceptId] = data.vector;
-        }
-
-        // Check we have embeddings for nodes
-        const missingEmbeddings = nodes.filter(
-          (n) => !embeddingsObj[n.id]
-        );
-
-        if (missingEmbeddings.length > 0) {
-          throw new Error(
-            `Missing embeddings for ${missingEmbeddings.length} nodes. Generate embeddings first.`
-          );
-        }
-
-        setProgress(10);
-        setMessage('Sending to Geometric Transformer...');
-
-        // Call API
-        const response = await fetch('/api/embeddings/compute', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            nodes,
-            edges,
-            embeddings: embeddingsObj,
-            config,
-          }),
-        });
-
-        setProgress(50);
-        setMessage('Processing simplicial complex...');
-
-        const result = await response.json();
-
-        if (!result.success) {
-          throw new Error(result.error || 'Unknown error');
-        }
-
-        setProgress(80);
-        setMessage('Updating embeddings...');
-
-        // Update embeddings with refined versions
-        const refinedEmbeddings = result.refinedEmbeddings;
-        const currentEmbeddings = Array.from(embeddings.values());
-
-        const updatedEmbeddings = currentEmbeddings.map((emb) => ({
-          ...emb,
-          vector: refinedEmbeddings[emb.conceptId] || emb.vector,
-        }));
-
-        setEmbeddings(updatedEmbeddings);
-        setComplexStats(result.complexStats);
-
-        setProgress(100);
-        setMessage('Complete!');
-      } catch (err) {
-        setError((err as Error).message);
-        setMessage('Failed');
-      } finally {
-        setIsProcessing(false);
+      const missing = nodes.filter((n) => !inputs[n.id]);
+      if (missing.length > 0) {
+        throw new Error(`Missing embeddings for ${missing.length} nodes. Generate embeddings first.`);
       }
-    },
-    [graph, embeddings, setEmbeddings]
-  );
+
+      const response = await fetch('/api/embeddings/compute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nodes: nodes.map(({ id, label, type, domain }) => ({ id, label, type, domain })),
+          edges: edges.map(({ id, source, target, relationType, confidence }) => ({
+            id,
+            source,
+            target,
+            relationType,
+            confidence,
+          })),
+          embeddings: inputs,
+        }),
+      });
+      const result = await response.json().catch(() => null);
+      if (result?.complexStats) setComplexStats(result.complexStats);
+      if (!response.ok || !result?.success) {
+        throw new Error(result?.error ?? `HTTP ${response.status}`);
+      }
+
+      const report = result.report as RefinementReport;
+      const refined = result.refinedEmbeddings as Record<string, number[]>;
+      const applied = report.improved;
+
+      setEmbeddings(
+        current.map((emb) => {
+          const source = emb.sourceVector ?? emb.vector;
+          return applied && refined[emb.conceptId]
+            ? { ...emb, vector: refined[emb.conceptId], sourceVector: source }
+            : { ...emb, vector: source, sourceVector: undefined };
+        })
+      );
+
+      const next = { report, applied };
+      setOutcome(next);
+      setProgress(100);
+      setMessage(applied ? 'Refined embeddings applied' : 'No improvement: input embeddings kept');
+      return next;
+    } catch (err) {
+      setError((err as Error).message);
+      setMessage('Failed');
+      return null;
+    } finally {
+      setIsProcessing(false);
+    }
+  }, [graph, setEmbeddings]);
+
+  /** Back to the input (semantic) embeddings. */
+  const revertToInput = useCallback(() => {
+    const current = Array.from(useEmbeddingStore.getState().embeddings.values());
+    setEmbeddings(current.map((emb) => ({ ...emb, vector: emb.sourceVector ?? emb.vector, sourceVector: undefined })));
+    setOutcome((o) => (o ? { ...o, applied: false } : o));
+  }, [setEmbeddings]);
 
   const reset = useCallback(() => {
     setIsProcessing(false);
@@ -136,6 +127,7 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
     setMessage('');
     setError(null);
     setComplexStats(null);
+    setOutcome(null);
   }, []);
 
   return {
@@ -143,8 +135,10 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
     progress,
     message,
     complexStats,
+    outcome,
     error,
     processEmbeddings,
+    revertToInput,
     reset,
   };
 }

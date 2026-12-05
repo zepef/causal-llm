@@ -58,7 +58,9 @@ export default function ManifoldPage() {
     message: transformerMessage,
     complexStats,
     error: transformerError,
+    outcome: refinement,
     processEmbeddings,
+    revertToInput,
   } = useGeometricTransformer();
 
   // Compute UMAP projections
@@ -99,12 +101,15 @@ export default function ManifoldPage() {
 
   // Run Geometric Transformer then UMAP
   const handleRefineAndProject = useCallback(async () => {
-    await processEmbeddings();
-    // After transformer completes, recompute UMAP
-    setTimeout(() => {
-      handleComputeUMAP();
-    }, 100);
+    const result = await processEmbeddings();
+    // The vectors changed (refined, or restored to the input ones): re-project.
+    if (result) setTimeout(() => handleComputeUMAP(), 100);
   }, [processEmbeddings, handleComputeUMAP]);
+
+  const handleRevert = useCallback(() => {
+    revertToInput();
+    setTimeout(() => handleComputeUMAP(), 100);
+  }, [revertToInput, handleComputeUMAP]);
 
   // Embed concept labels with the server-side sentence-embedding model
   const generateSemanticEmbeddings = useCallback(async (
@@ -316,7 +321,7 @@ export default function ManifoldPage() {
                   onClick={handleRefineAndProject}
                   disabled={isComputing || isTransformerProcessing}
                   className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors text-sm"
-                  title="Refine embeddings using Geometric Transformer, then project with UMAP"
+                  title="Train a Geometric Transformer on this graph (held-out link prediction); its embeddings replace the semantic ones only if they predict held-out links better"
                 >
                   {isTransformerProcessing ? 'Refining...' : 'Refine Embeddings'}
                 </button>
@@ -415,6 +420,40 @@ export default function ManifoldPage() {
             </div>
           </div>
         )}
+
+        {refinement && !isTransformerProcessing && (() => {
+          const r = refinement.report;
+          const pct = (x: number) => x.toFixed(2);
+          return (
+            <div
+              className={`rounded-lg border px-4 py-2 text-sm ${
+                refinement.applied
+                  ? 'border-green-800 bg-green-950/40 text-green-200'
+                  : 'border-amber-700 bg-amber-950/60 text-amber-200'
+              }`}
+            >
+              <div>
+                {refinement.applied
+                  ? <>Embeddings refined by a Geometric Transformer trained on this graph ({r.outputDim}d).</>
+                  : r.improved
+                    ? <>Refinement reverted: semantic embeddings shown.</>
+                    : <>Refinement did not beat the semantic embeddings: they are kept.</>}{' '}
+                Held-out link AUC: trained {pct(r.auc.trained)}, input cosine {pct(r.auc.inputCosine)}, untrained {pct(r.auc.untrained)}
+                {' '}({r.testPairs} test links, {r.trainPairs} train, {r.triangles} triangles, {r.epochs} epochs).
+                {refinement.applied && (
+                  <button onClick={handleRevert} className="ml-3 underline hover:text-white">
+                    Back to semantic embeddings
+                  </button>
+                )}
+              </div>
+              {r.testPairs < 20 && (
+                <div className="text-xs opacity-80 mt-1">
+                  Few test links: the AUC is noisy, compare with care.
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {transformerError && (
           <div className="bg-red-900/30 border border-red-700 rounded-lg p-3">

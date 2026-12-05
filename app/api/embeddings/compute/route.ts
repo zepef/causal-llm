@@ -1,54 +1,62 @@
-// DEMOCRITUS - Embedding Computation API
-// Computes refined embeddings using the Geometric Transformer
+// DEMOCRITUS - Embedding refinement API
+// Trains the Geometric Transformer on the submitted graph (directed link
+// prediction), evaluates it on held-out links, and returns the refined
+// embeddings with that evaluation. See lib/embeddings/transformer.ts.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { CausalGraph } from '@/lib/graph/CausalGraph';
-import { createGeometricTransformer, DEFAULT_GT_CONFIG } from '@/lib/embeddings/transformer';
+import {
+  DEFAULT_GT_CONFIG,
+  TooFewEdgesError,
+  trainAndRefine,
+  type RefinementReport,
+} from '@/lib/embeddings/transformer';
 import { createComplexBuilder } from '@/lib/embeddings/simplicial';
-import type { CausalNode, CausalEdge, SimplicialComplex } from '@/types/graph';
+import type { CausalNode, CausalEdge } from '@/types/graph';
 
-/**
- * Request schema for embedding computation
- */
+export const runtime = 'nodejs';
+// Training runs on the CPU backend: ~2 s for 30 nodes, ~20 s for 80 nodes / 550 edges.
+export const maxDuration = 120;
+
 const ComputeRequestSchema = z.object({
-  nodes: z.array(
-    z.object({
-      id: z.string(),
-      label: z.string(),
-      type: z.enum(['concept', 'event', 'entity', 'variable']).optional(),
-      domain: z.string().optional(),
-    })
-  ),
-  edges: z.array(
-    z.object({
-      id: z.string(),
-      source: z.string(),
-      target: z.string(),
-      relationType: z.string(),
-      confidence: z.number().optional(),
-    })
-  ),
+  nodes: z
+    .array(
+      z.object({
+        id: z.string(),
+        label: z.string(),
+        type: z.string().optional(),
+        domain: z.string().optional(),
+      })
+    )
+    .max(2000),
+  edges: z
+    .array(
+      z.object({
+        id: z.string(),
+        source: z.string(),
+        target: z.string(),
+        relationType: z.string(),
+        confidence: z.number().optional(),
+      })
+    )
+    .max(20000),
   embeddings: z.record(z.string(), z.array(z.number())),
   config: z
     .object({
-      embeddingDim: z.number().optional(),
-      hiddenDim: z.number().optional(),
-      numHeads: z.number().optional(),
-      numLayers: z.number().optional(),
-      useLayerNorm: z.boolean().optional(),
+      hiddenDim: z.number().int().min(8).max(128).optional(),
+      numHeads: z.number().int().min(1).max(8).optional(),
+      numLayers: z.number().int().min(1).max(3).optional(),
+      epochs: z.number().int().min(1).max(300).optional(),
+      seed: z.number().int().optional(),
     })
     .optional(),
 });
 
-type _ComputeRequest = z.infer<typeof ComputeRequestSchema>;
-
-/**
- * Response type for embedding computation
- */
 interface ComputeResponse {
   success: boolean;
   refinedEmbeddings?: Record<string, number[]>;
+  report?: RefinementReport;
   complexStats?: {
     numVertices: number;
     numEdges: number;
@@ -58,14 +66,17 @@ interface ComputeResponse {
     density: number;
   };
   error?: string;
+  code?: string;
 }
 
 /**
  * POST /api/embeddings/compute
  *
- * Computes refined embeddings using the Geometric Transformer.
- * Takes a graph (nodes + edges) and initial node embeddings,
- * processes through the transformer, and returns refined embeddings.
+ * Body: nodes, edges, embeddings (Record<nodeId, number[]>), optional config.
+ * 200: refinedEmbeddings (L2-normalized, report.outputDim dims) and report
+ *      (held-out AUC of the trained model vs input cosine and untrained model;
+ *      report.improved says whether the refinement beat the input embeddings).
+ * 422: too few linked pairs to train and evaluate.
  */
 export async function POST(request: NextRequest): Promise<NextResponse<ComputeResponse>> {
   try {
@@ -130,10 +141,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<ComputeRe
     const complexStats = complexBuilder.getComplexStats();
 
     // Convert embeddings to Map
-    const embeddingMap = new Map<string, number[]>();
-    for (const [nodeId, vector] of Object.entries(embeddings)) {
-      embeddingMap.set(nodeId, vector);
-    }
+    const embeddingMap = new Map<string, number[]>(nodes.map((node) => [node.id, embeddings[node.id]]));
 
     // Check embedding dimension consistency
     const embDims = new Set(Array.from(embeddingMap.values()).map((v) => v.length));
@@ -147,38 +155,26 @@ export async function POST(request: NextRequest): Promise<NextResponse<ComputeRe
       );
     }
 
-    const actualEmbDim = embeddingMap.values().next().value?.length || DEFAULT_GT_CONFIG.embeddingDim;
-
-    // Create and run the Geometric Transformer
-    const transformerConfig = {
-      ...DEFAULT_GT_CONFIG,
-      embeddingDim: actualEmbDim,
-      ...config,
-    };
-
-    const transformer = createGeometricTransformer(transformerConfig);
-
     try {
-      // Get simplicial complex
-      const complex: SimplicialComplex = graph.toSimplicialComplex();
-
-      // Process through transformer
-      const refinedEmbeddings = await transformer.processComplex(complex, embeddingMap);
-
-      // Convert back to object
-      const resultEmbeddings: Record<string, number[]> = {};
-      for (const [nodeId, vector] of refinedEmbeddings) {
-        resultEmbeddings[nodeId] = vector;
-      }
-
+      const { embeddings: refined, report } = await trainAndRefine(
+        embeddingMap,
+        graph.getAllEdges(),
+        config ?? {}
+      );
       return NextResponse.json({
         success: true,
-        refinedEmbeddings: resultEmbeddings,
+        refinedEmbeddings: Object.fromEntries(refined),
+        report,
         complexStats,
       });
-    } finally {
-      // Always dispose transformer to free memory
-      transformer.dispose();
+    } catch (error) {
+      if (error instanceof TooFewEdgesError) {
+        return NextResponse.json(
+          { success: false, code: 'too_few_edges', error: error.message, complexStats },
+          { status: 422 }
+        );
+      }
+      throw error;
     }
   } catch (error) {
     console.error('Embedding computation error:', error);
@@ -201,21 +197,8 @@ export async function POST(request: NextRequest): Promise<NextResponse<ComputeRe
 export async function GET(): Promise<NextResponse> {
   return NextResponse.json({
     config: DEFAULT_GT_CONFIG,
-    description: 'Geometric Transformer for simplicial complex processing',
-    endpoints: {
-      POST: {
-        description: 'Compute refined embeddings',
-        body: {
-          nodes: 'Array of CausalNode objects',
-          edges: 'Array of CausalEdge objects',
-          embeddings: 'Record<nodeId, number[]> - initial embeddings',
-          config: 'Optional transformer configuration',
-        },
-        response: {
-          refinedEmbeddings: 'Record<nodeId, number[]> - processed embeddings',
-          complexStats: 'Simplicial complex statistics',
-        },
-      },
-    },
+    description:
+      'Geometric Transformer trained per request on the submitted graph (directed link prediction), ' +
+      'with held-out AUC reported against input-embedding cosine and the untrained model',
   });
 }

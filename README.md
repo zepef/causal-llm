@@ -60,7 +60,10 @@ Processes higher-order causal structures using simplicial complexes:
 - **1-simplices (edges)**: Causal relations between concepts
 - **2-simplices (triangles)**: Triadic causal motifs (A→B→C→A)
 
-The transformer uses multi-head attention to aggregate structural information back into node embeddings.
+Edge and triangle tokens go through multi-head attention and are scattered back
+into node embeddings. The model is trained on the graph itself (held-out link
+prediction) and its embeddings are used only if they beat the input embeddings;
+see [Geometric Transformer refinement](#geometric-transformer-refinement).
 
 ### Relation Types
 
@@ -204,12 +207,42 @@ cached (in the OS temp dir on Vercel, or in `TRANSFORMERS_CACHE`).
 
 If the model cannot be loaded, `/api/embeddings/generate` answers 503 and the
 page falls back to deterministic placeholder vectors, with a warning banner:
-UMAP positions are then not semantic. The Geometric Transformer still runs
-with untrained weights on top of these embeddings.
+UMAP positions are then not semantic. The Geometric Transformer can still be
+trained on top of them, but then it learns from the graph structure alone.
 
 `onnxruntime-node` weighs ~550 MB in `node_modules` (all platforms and CUDA
 providers), but `next.config.ts` traces only the Linux x64 CPU runtime: the
 embedding route bundle is ~100 MB, under Vercel's 250 MB function limit.
+
+## Geometric Transformer refinement
+
+"Refine Embeddings" (Manifold page) posts the graph and the input (semantic)
+embeddings to `/api/embeddings/compute`, which trains a small simplicial
+transformer on that graph and reports how well it does:
+
+- **Task**: link prediction. 15% of the linked pairs (at least 2) are held
+  out; the model is trained on the rest, with fresh random negatives each
+  epoch, a bilinear scorer and a logistic loss. Only train edges and their
+  triangles are visible during training.
+- **Model**: `H = X·W_in`; one token per edge `[H_s, H_t] + relation embedding`
+  and per triangle; pre-norm attention + FFN blocks; tokens are scattered back
+  to their nodes (degree-normalized). Defaults: 32 hidden dims, 4 heads, 1
+  layer, 30 epochs, seeded (deterministic).
+- **Report**: held-out AUC of the trained model against two baselines, the
+  cosine of the input embeddings and the same model untrained.
+- **Decision**: the refined (32d, L2-normalized) embeddings replace the
+  semantic ones only when the trained AUC beats input cosine. Otherwise the
+  semantic embeddings are kept and the page says so. Refining again always
+  starts from the semantic embeddings; "Back to semantic embeddings" restores
+  them.
+- Graphs with fewer than 10 linked pairs answer 422 `too_few_edges`: there is
+  nothing to hold out.
+
+Limits: training runs per request on the TensorFlow.js CPU backend (about 2 s
+for ~70 edges, ~20 s for ~550 edges; `maxDuration` is 120 s). With few test
+links the AUC is noisy, and the page flags reports with fewer than 20.
+Refined embeddings encode "linked in this graph", not meaning: neighbourhoods
+in the UMAP then reflect causal structure, not semantics.
 
 ## Running LLM batches
 
@@ -270,21 +303,17 @@ const complex = graph.toSimplicialComplex();
 
 ### GeometricTransformer (`lib/embeddings/transformer.ts`)
 
-TensorFlow.js implementation of simplicial attention:
+TensorFlow.js simplicial transformer, trained per graph on held-out link
+prediction:
 
 ```typescript
-const transformer = createGeometricTransformer({
-  embeddingDim: 128,
-  hiddenDim: 256,
-  numHeads: 4,
-  numLayers: 2,
-});
-
-const refinedEmbeddings = await transformer.processComplex(
-  complex,
-  nodeEmbeddings,
+const { embeddings, report } = await trainAndRefine(
+  nodeEmbeddings,            // Map<nodeId, number[]>
+  graph.getAllEdges(),       // { source, target, relationType }[]
+  { epochs: 30, seed: 42 },
   (progress, message) => console.log(`${progress}%: ${message}`)
 );
+// report.auc = { inputCosine, untrained, trained }; report.improved
 ```
 
 ### SimplicialComplexBuilder (`lib/embeddings/simplicial/complex-builder.ts`)
@@ -319,7 +348,7 @@ Computes structural features:
 |----------|--------|-------------|
 | `/api/settings/server-key` | GET | Whether the server key can be used (never returns it) |
 | `/api/embeddings/generate` | POST | Embed concept labels (local sentence model) |
-| `/api/embeddings/compute` | POST | Refine embeddings via Geometric Transformer |
+| `/api/embeddings/compute` | POST | Train the Geometric Transformer on the graph; refined embeddings + AUC report |
 | `/api/embeddings/compute` | GET | Get transformer configuration |
 
 ## Visualization
@@ -330,7 +359,7 @@ The Manifold page (`/manifold`) provides:
 - Domain-based coloring
 - Relation type filtering
 - Interactive node selection
-- "Refine Embeddings" to run Geometric Transformer
+- "Refine Embeddings": trains the Geometric Transformer, applies it only if it beats the semantic embeddings
 
 ## Development
 
