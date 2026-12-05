@@ -12,6 +12,28 @@ import type {
   SerializedGraph,
   CausalGraphData,
 } from '@/types/graph';
+import {
+  chainSign,
+  edgePredicate,
+  signToPolarity,
+  stepSign,
+  type EdgePredicate,
+  type Polarity,
+  type TraversalOptions,
+} from './relations';
+
+export interface PathStep {
+  from: string;
+  to: string;
+  relations: RelationType[];
+  polarity: Polarity;
+}
+
+export interface PathExplanation {
+  path: string[];
+  steps: PathStep[];
+  polarity: Polarity;
+}
 
 /**
  * CausalGraph - Main graph data structure for DEMOCRITUS
@@ -233,143 +255,169 @@ export class CausalGraph {
   }
 
   // ============ Causal Queries ============
+  // All queries follow only the edges allowed by TraversalOptions. By default
+  // that excludes `correlates_with`: an association is not a causal link, so
+  // it must not make a node a "cause", an "ancestor" or a step on a path.
 
-  /**
-   * Find direct causes of a node (nodes with edges pointing TO this node)
-   */
-  findCauses(nodeId: string): CausalNode[] {
-    const causeIds = this.getInNeighbors(nodeId);
-    return causeIds.map(id => this.nodes.get(id)!).filter(Boolean);
+  private allowedOutEdges(nodeId: string, allowed: EdgePredicate): CausalEdge[] {
+    return this.getConnectedEdges(nodeId).filter((e) => e.source === nodeId && allowed(e));
   }
 
-  /**
-   * Find direct effects of a node (nodes this node points TO)
-   */
-  findEffects(nodeId: string): CausalNode[] {
-    const effectIds = this.getOutNeighbors(nodeId);
-    return effectIds.map(id => this.nodes.get(id)!).filter(Boolean);
+  private allowedInEdges(nodeId: string, allowed: EdgePredicate): CausalEdge[] {
+    return this.getConnectedEdges(nodeId).filter((e) => e.target === nodeId && allowed(e));
   }
 
-  /**
-   * Find all ancestors (all upstream nodes via BFS)
-   */
-  findAllAncestors(nodeId: string): CausalNode[] {
+  private allowedOutNeighbors(nodeId: string, allowed: EdgePredicate): string[] {
+    return [...new Set(this.allowedOutEdges(nodeId, allowed).map((e) => e.target))];
+  }
+
+  private allowedInNeighbors(nodeId: string, allowed: EdgePredicate): string[] {
+    return [...new Set(this.allowedInEdges(nodeId, allowed).map((e) => e.source))];
+  }
+
+  private toNodes(ids: Iterable<string>): CausalNode[] {
+    return [...ids].map((id) => this.nodes.get(id)).filter((n): n is CausalNode => n !== undefined);
+  }
+
+  private reachable(nodeId: string, step: (id: string) => string[]): Set<string> {
     const visited = new Set<string>();
-    const queue = [...this.getInNeighbors(nodeId)];
-
+    const queue = step(nodeId);
     while (queue.length > 0) {
       const current = queue.shift()!;
       if (visited.has(current)) continue;
       visited.add(current);
-
-      for (const ancestor of this.getInNeighbors(current)) {
-        if (!visited.has(ancestor)) {
-          queue.push(ancestor);
-        }
-      }
+      for (const next of step(current)) if (!visited.has(next)) queue.push(next);
     }
-
-    return Array.from(visited).map(id => this.nodes.get(id)!).filter(Boolean);
+    visited.delete(nodeId); // a cycle back to the start does not make a node its own cause
+    return visited;
   }
 
-  /**
-   * Find all descendants (all downstream nodes via BFS)
-   */
-  findAllDescendants(nodeId: string): CausalNode[] {
-    const visited = new Set<string>();
-    const queue = [...this.getOutNeighbors(nodeId)];
-
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      if (visited.has(current)) continue;
-      visited.add(current);
-
-      for (const descendant of this.getOutNeighbors(current)) {
-        if (!visited.has(descendant)) {
-          queue.push(descendant);
-        }
-      }
-    }
-
-    return Array.from(visited).map(id => this.nodes.get(id)!).filter(Boolean);
+  /** Direct causes: sources of allowed edges pointing to this node. */
+  findCauses(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    return this.toNodes(this.allowedInNeighbors(nodeId, edgePredicate(options)));
   }
 
-  /**
-   * Find shortest path between two nodes (BFS)
-   */
-  findShortestPath(fromId: string, toId: string): string[] | null {
-    if (fromId === toId) return [fromId];
+  /** Direct effects: targets of allowed edges leaving this node. */
+  findEffects(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    return this.toNodes(this.allowedOutNeighbors(nodeId, edgePredicate(options)));
+  }
+
+  /** All upstream nodes through allowed edges. */
+  findAllAncestors(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    const allowed = edgePredicate(options);
+    return this.toNodes(this.reachable(nodeId, (id) => this.allowedInNeighbors(id, allowed)));
+  }
+
+  /** All downstream nodes through allowed edges. */
+  findAllDescendants(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    const allowed = edgePredicate(options);
+    return this.toNodes(this.reachable(nodeId, (id) => this.allowedOutNeighbors(id, allowed)));
+  }
+
+  /** Shortest directed path through allowed edges (BFS), as node ids. */
+  findShortestPath(fromId: string, toId: string, options?: TraversalOptions): string[] | null {
     if (!this.hasNode(fromId) || !this.hasNode(toId)) return null;
+    if (fromId === toId) return [fromId];
 
-    const visited = new Set<string>([fromId]);
-    const queue: { nodeId: string; path: string[] }[] = [{ nodeId: fromId, path: [fromId] }];
-
+    const allowed = edgePredicate(options);
+    const previous = new Map<string, string>([[fromId, fromId]]);
+    const queue = [fromId];
     while (queue.length > 0) {
-      const { nodeId, path } = queue.shift()!;
-
-      for (const neighbor of this.getOutNeighbors(nodeId)) {
-        if (neighbor === toId) {
-          return [...path, neighbor];
+      const current = queue.shift()!;
+      for (const next of this.allowedOutNeighbors(current, allowed)) {
+        if (previous.has(next)) continue;
+        previous.set(next, current);
+        if (next === toId) {
+          const path = [toId];
+          while (path[0] !== fromId) path.unshift(previous.get(path[0])!);
+          return path;
         }
-
-        if (!visited.has(neighbor)) {
-          visited.add(neighbor);
-          queue.push({ nodeId: neighbor, path: [...path, neighbor] });
-        }
+        queue.push(next);
       }
     }
-
-    return null; // No path found
+    return null;
   }
 
   /**
-   * Find all causal paths between two nodes (DFS with max depth)
+   * Simple directed paths through allowed edges (DFS), shortest first.
+   * maxDepth bounds the number of nodes on a path; maxPaths bounds the result,
+   * since the number of paths grows exponentially with graph density.
    */
-  findCausalPaths(fromId: string, toId: string, maxDepth: number = 10): string[][] {
+  findCausalPaths(
+    fromId: string,
+    toId: string,
+    maxDepth: number = 10,
+    options?: TraversalOptions & { maxPaths?: number }
+  ): string[][] {
     if (!this.hasNode(fromId) || !this.hasNode(toId)) return [];
     if (fromId === toId) return [[fromId]];
 
+    const allowed = edgePredicate(options);
+    const maxPaths = options?.maxPaths ?? 200;
     const paths: string[][] = [];
+    const path = [fromId];
+    const onPath = new Set(path);
 
-    const dfs = (current: string, path: string[], visited: Set<string>) => {
-      if (path.length > maxDepth) return;
-
+    const dfs = (current: string) => {
+      if (paths.length >= maxPaths) return;
       if (current === toId) {
         paths.push([...path]);
         return;
       }
-
-      for (const neighbor of this.getOutNeighbors(current)) {
-        if (!visited.has(neighbor)) {
-          visited.add(neighbor);
-          path.push(neighbor);
-          dfs(neighbor, path, visited);
-          path.pop();
-          visited.delete(neighbor);
-        }
+      if (path.length >= maxDepth) return;
+      for (const next of this.allowedOutNeighbors(current, allowed)) {
+        if (onPath.has(next)) continue;
+        onPath.add(next);
+        path.push(next);
+        dfs(next);
+        path.pop();
+        onPath.delete(next);
       }
     };
+    dfs(fromId);
 
-    const visited = new Set<string>([fromId]);
-    dfs(fromId, [fromId], visited);
+    return paths.sort((a, b) => a.length - b.length);
+  }
 
-    return paths;
+  /** Ancestors with no allowed incoming edge. */
+  findRootCauses(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    const allowed = edgePredicate(options);
+    return this.findAllAncestors(nodeId, options).filter(
+      (node) => this.allowedInEdges(node.id, allowed).length === 0
+    );
+  }
+
+  /** Descendants with no allowed outgoing edge. */
+  findUltimateEffects(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    const allowed = edgePredicate(options);
+    return this.findAllDescendants(nodeId, options).filter(
+      (node) => this.allowedOutEdges(node.id, allowed).length === 0
+    );
   }
 
   /**
-   * Find root causes - ancestors with no incoming edges
+   * Relations and polarity along a path of node ids. A step whose allowed
+   * edges disagree in sign (e.g. both `increases` and `decreases`), or that
+   * only has unsigned relations (`modulates`, `mediates`), has unknown sign,
+   * and so does the whole path.
    */
-  findRootCauses(nodeId: string): CausalNode[] {
-    const ancestors = this.findAllAncestors(nodeId);
-    return ancestors.filter(node => this.getInDegree(node.id) === 0);
-  }
-
-  /**
-   * Find ultimate effects - descendants with no outgoing edges
-   */
-  findUltimateEffects(nodeId: string): CausalNode[] {
-    const descendants = this.findAllDescendants(nodeId);
-    return descendants.filter(node => this.getOutDegree(node.id) === 0);
+  explainPath(path: string[], options?: TraversalOptions): PathExplanation {
+    const allowed = edgePredicate(options);
+    const steps: PathStep[] = [];
+    for (let i = 0; i < path.length - 1; i++) {
+      const edges = this.allowedOutEdges(path[i], allowed).filter((e) => e.target === path[i + 1]);
+      const sign = stepSign(edges);
+      steps.push({
+        from: path[i],
+        to: path[i + 1],
+        relations: edges.map((e) => e.relationType),
+        polarity: signToPolarity(sign),
+      });
+    }
+    const polarity = signToPolarity(
+      chainSign(steps.map((s) => (s.polarity === 'positive' ? 1 : s.polarity === 'negative' ? -1 : 0)))
+    );
+    return { path, steps, polarity };
   }
 
   // ============ Triangle Detection (for Geometric Transformer) ============

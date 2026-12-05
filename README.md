@@ -192,6 +192,27 @@ with untrained weights on top of these embeddings.
 providers), but `next.config.ts` traces only the Linux x64 CPU runtime: the
 embedding route bundle is ~100 MB, under Vercel's 250 MB function limit.
 
+## Causal queries
+
+Causal queries (causes, effects, ancestors, descendants, root causes, ultimate
+effects, paths) follow only the relation types selected in the query panel,
+and optionally only edges above a confidence threshold. By default every
+relation except `correlates_with` is followed: an association is not a causal
+link. Semantics live in `lib/graph/relations.ts`:
+
+| Sign | Relations |
+|------|-----------|
+| + | causes, enables, requires, produces, increases, triggers, amplifies |
+| − | prevents, decreases, inhibits |
+| ? | modulates, mediates |
+| non-causal | correlates_with |
+
+Each path gets a polarity (the product of its step signs; a step with
+conflicting or unsigned relations makes it unknown), and the net effect over
+all paths is positive, negative, unknown, or mixed when signed paths disagree.
+Every triple is read source → target in the causal direction, `requires`
+included (the prerequisite is the source).
+
 ## Key Components
 
 ### CausalGraph (`lib/graph/CausalGraph.ts`)

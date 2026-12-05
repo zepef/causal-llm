@@ -201,3 +201,99 @@ describe('helpers', () => {
     expect(normalizeConceptName('  Global   Warming ')).toBe('global warming');
   });
 });
+
+describe('CausalGraph: relation-aware queries', () => {
+  // smoking -increases-> tar -increases-> cancer
+  // exercise -decreases-> weight -increases-> diabetes
+  // ice_cream -correlates_with-> drowning ; heat -causes-> ice_cream, heat -causes-> drowning
+  const g = graphOf([
+    ['smoking', 'increases', 'tar'],
+    ['tar', 'increases', 'cancer'],
+    ['exercise', 'decreases', 'weight'],
+    ['weight', 'increases', 'diabetes'],
+    ['heat', 'causes', 'ice_cream'],
+    ['heat', 'causes', 'drowning'],
+    ['ice_cream', 'correlates_with', 'drowning'],
+  ]);
+
+  it('does not treat correlations as causes by default', () => {
+    expect(ids(g.findCauses('drowning'))).toEqual(['heat']);
+    expect(ids(g.findAllAncestors('drowning'))).toEqual(['heat']);
+    expect(g.findShortestPath('ice_cream', 'drowning')).toBeNull();
+    expect(ids(g.findRootCauses('drowning'))).toEqual(['heat']);
+  });
+
+  it('follows correlations when asked to', () => {
+    const all = { relations: ['causes', 'correlates_with'] as RelationType[] };
+    expect(ids(g.findCauses('drowning', all))).toEqual(['heat', 'ice_cream']);
+    expect(g.findShortestPath('ice_cream', 'drowning', all)).toEqual(['ice_cream', 'drowning']);
+    // ice_cream is a leaf once correlations are ignored
+    expect(ids(g.findUltimateEffects('heat'))).toEqual(['drowning', 'ice_cream']);
+    expect(ids(g.findUltimateEffects('heat', all))).toEqual(['drowning']);
+  });
+
+  it('filters by relation type and confidence', () => {
+    const h = new CausalGraph();
+    for (const id of ['a', 'b', 'c']) h.addNode({ id, label: id, type: 'concept' });
+    h.addEdge({ id: 'ab', source: 'a', target: 'b', relationType: 'causes', confidence: 0.9 });
+    h.addEdge({ id: 'bc', source: 'b', target: 'c', relationType: 'enables', confidence: 0.3 });
+
+    expect(ids(h.findAllDescendants('a'))).toEqual(['b', 'c']);
+    expect(ids(h.findAllDescendants('a', { minConfidence: 0.5 }))).toEqual(['b']);
+    expect(ids(h.findAllDescendants('a', { relations: ['enables'] }))).toEqual([]);
+  });
+
+  it('chains polarity along paths', () => {
+    expect(g.explainPath(['smoking', 'tar', 'cancer']).polarity).toBe('positive');
+    const exercise = g.explainPath(['exercise', 'weight', 'diabetes']);
+    expect(exercise.polarity).toBe('negative');
+    expect(exercise.steps.map((s) => s.relations)).toEqual([['decreases'], ['increases']]);
+  });
+
+  it('marks unsigned or conflicting steps as unknown', () => {
+    const h = graphOf([
+      ['a', 'modulates', 'b'],
+      ['b', 'increases', 'c'],
+      ['x', 'increases', 'y'],
+      ['x', 'decreases', 'y'],
+      ['p', 'prevents', 'q'],
+      ['q', 'inhibits', 'r'],
+    ]);
+    expect(h.explainPath(['a', 'b', 'c']).polarity).toBe('unknown');
+    expect(h.explainPath(['x', 'y']).polarity).toBe('unknown');
+    expect(h.explainPath(['p', 'q', 'r']).polarity).toBe('positive'); // two negatives
+  });
+
+  it('returns paths shortest first and caps their number', () => {
+    const h = graphOf([
+      ['a', 'causes', 'b'],
+      ['b', 'causes', 'c'],
+      ['a', 'causes', 'c'],
+      ['a', 'causes', 'd'],
+      ['d', 'causes', 'c'],
+    ]);
+    const paths = h.findCausalPaths('a', 'c');
+    expect(paths[0]).toEqual(['a', 'c']);
+    expect(paths).toHaveLength(3);
+    expect(h.findCausalPaths('a', 'c', 10, { maxPaths: 2 })).toHaveLength(2);
+  });
+
+  it('does not report a node as its own ancestor through a cycle', () => {
+    const h = graphOf([
+      ['a', 'causes', 'b'],
+      ['b', 'causes', 'a'],
+    ]);
+    expect(ids(h.findAllAncestors('a'))).toEqual(['b']);
+  });
+});
+
+describe('net polarity over paths', () => {
+  it('agrees, conflicts or stays unknown', async () => {
+    const { netPolarity } = await import('@/lib/graph/relations');
+    expect(netPolarity(['positive', 'positive'])).toBe('positive');
+    expect(netPolarity(['negative'])).toBe('negative');
+    expect(netPolarity(['positive', 'negative'])).toBe('mixed');
+    expect(netPolarity(['positive', 'unknown'])).toBe('unknown');
+    expect(netPolarity([])).toBe('unknown');
+  });
+});
