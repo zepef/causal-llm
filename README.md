@@ -154,6 +154,8 @@ Open [http://localhost:3000](http://localhost:3000) to view the application.
 ```env
 DATABASE_URL="file:./dev.db"      # relative to prisma/schema.prisma
 ANTHROPIC_API_KEY="sk-ant-..."    # optional server-side fallback
+EMBEDDING_MODEL="Xenova/all-MiniLM-L6-v2"  # optional, any ONNX feature-extraction model
+TRANSFORMERS_CACHE="/path/to/cache"         # optional, where model weights are cached
 ```
 
 ### Upgrading an existing local database
@@ -171,6 +173,24 @@ Sonnet 5.5 and Haiku 5.5. The model and the output budget chosen in Settings
 are sent with every LLM request. No temperature is sent: current Claude models
 reject sampling parameters. The output budget includes the model's thinking
 tokens, so keep it well above the size of the expected JSON answer.
+
+## Concept embeddings
+
+The Manifold page embeds concept labels with a local sentence-embedding model
+(`lib/embeddings/text-embedder.ts`, transformers.js on ONNX Runtime):
+`all-MiniLM-L6-v2`, 8-bit quantized, mean-pooled and L2-normalized, 384
+dimensions. No API key and no per-call cost; labels never leave the server.
+The weights (~23 MB) are downloaded from the Hugging Face Hub on first use and
+cached (in the OS temp dir on Vercel, or in `TRANSFORMERS_CACHE`).
+
+If the model cannot be loaded, `/api/embeddings/generate` answers 503 and the
+page falls back to deterministic placeholder vectors, with a warning banner:
+UMAP positions are then not semantic. The Geometric Transformer still runs
+with untrained weights on top of these embeddings.
+
+`onnxruntime-node` weighs ~550 MB in `node_modules` (all platforms and CUDA
+providers), but `next.config.ts` traces only the Linux x64 CPU runtime: the
+embedding route bundle is ~100 MB, under Vercel's 250 MB function limit.
 
 ## Key Components
 
@@ -240,6 +260,7 @@ Computes structural features:
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
+| `/api/embeddings/generate` | POST | Embed concept labels (local sentence model) |
 | `/api/embeddings/compute` | POST | Refine embeddings via Geometric Transformer |
 | `/api/embeddings/compute` | GET | Get transformer configuration |
 
@@ -264,6 +285,9 @@ npm run lint
 
 # Tests (Vitest; route tests run against a throwaway prisma/test.db)
 npm test
+
+# Also run the real embedding model test (downloads ~23 MB on first run)
+RUN_MODEL_TESTS=1 npm test
 
 # Build for production
 npm run build

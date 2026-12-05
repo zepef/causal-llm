@@ -14,7 +14,6 @@ import { GraphImport } from '@/components/manifold/GraphImport';
 import { useGraphStore } from '@/stores/graphStore';
 import { useEmbeddingStore, useComputationStatus } from '@/stores/embeddingStore';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore } from '@/stores/settingsStore';
 import { useGeometricTransformer } from '@/hooks/useGeometricTransformer';
 import {
   computeUMAPWithProgress,
@@ -30,8 +29,9 @@ type SidebarTab = 'info' | 'queries' | 'analytics';
 export default function ManifoldPage() {
   const [hoveredNode, setHoveredNode] = useState<CausalNode | null>(null);
   const [activeTab, setActiveTab] = useState<SidebarTab>('info');
-  const [useLlmEmbeddings, setUseLlmEmbeddings] = useState(false);
-  const [isGeneratingLlmEmbeddings, setIsGeneratingLlmEmbeddings] = useState(false);
+  const [isGeneratingEmbeddings, setIsGeneratingEmbeddings] = useState(false);
+  // Where the current vectors come from: shown so placeholder positions are never mistaken for semantics
+  const [embeddingSource, setEmbeddingSource] = useState<EmbeddingSource | null>(null);
 
   // Graph store
   const graph = useGraphStore((state) => state.graph);
@@ -50,9 +50,6 @@ export default function ManifoldPage() {
   const pipelineTopics = usePipelineStore((state) => state.topics);
   const pipelineQuestions = usePipelineStore((state) => state.questions);
   const pipelineStatements = usePipelineStore((state) => state.statements);
-
-  // Settings store (for API key)
-  const anthropicApiKey = useSettingsStore((state) => state.anthropicApiKey);
 
   // Geometric Transformer
   const {
@@ -109,59 +106,32 @@ export default function ManifoldPage() {
     }, 100);
   }, [processEmbeddings, handleComputeUMAP]);
 
-  // Generate LLM-based embeddings for concepts
-  const generateLlmEmbeddings = useCallback(async (
-    nodes: CausalNode[],
-    edges: CausalEdge[]
-  ): Promise<Array<{ conceptId: string; label: string; domain: string; vector: number[] }>> => {
-    if (!anthropicApiKey) {
-      throw new Error('API key required for LLM embeddings');
-    }
-
-    setIsGeneratingLlmEmbeddings(true);
-    setComputing(true, 'Generating LLM embeddings...');
+  // Embed concept labels with the server-side sentence-embedding model
+  const generateSemanticEmbeddings = useCallback(async (
+    nodes: CausalNode[]
+  ): Promise<{ model: string; embeddings: Array<{ conceptId: string; label: string; domain: string; vector: number[] }> }> => {
+    setIsGeneratingEmbeddings(true);
+    setComputing(true, 'Embedding concepts (first run downloads the model)...');
 
     try {
-      // Build relation context for each concept
-      const conceptRelations = new Map<string, Array<{ type: string; target: string }>>();
-      for (const edge of edges) {
-        if (!conceptRelations.has(edge.source)) {
-          conceptRelations.set(edge.source, []);
-        }
-        conceptRelations.get(edge.source)!.push({
-          type: edge.relationType,
-          target: edge.target,
-        });
-      }
-
-      // Prepare concepts for API
-      const concepts = nodes.map((node) => ({
-        id: node.id,
-        label: node.label,
-        domain: node.domain,
-        relations: conceptRelations.get(node.id)?.slice(0, 5), // Limit relations for token efficiency
-      }));
-
       const response = await fetch('/api/embeddings/generate', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': anthropicApiKey,
-        },
-        body: JSON.stringify({ concepts, embeddingDim: 128 }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          concepts: nodes.map((node) => ({ id: node.id, label: node.label, domain: node.domain })),
+        }),
       });
 
+      const data = await response.json().catch(() => null);
       if (!response.ok) {
-        throw new Error('Failed to generate LLM embeddings');
+        throw new Error(data?.details ?? data?.error ?? `HTTP ${response.status}`);
       }
-
-      const data = await response.json();
-      return data.embeddings;
+      return { model: `${data.model} (${data.dimension}d)`, embeddings: data.embeddings };
     } finally {
-      setIsGeneratingLlmEmbeddings(false);
+      setIsGeneratingEmbeddings(false);
       setComputing(false);
     }
-  }, [anthropicApiKey, setComputing]);
+  }, [setComputing]);
 
   // Load graph from pipeline triples
   const handleLoadFromPipeline = useCallback(async () => {
@@ -216,27 +186,22 @@ export default function ManifoldPage() {
 
     // Generate embeddings
     let embeddings;
-    if (useLlmEmbeddings && anthropicApiKey) {
-      try {
-        embeddings = await generateLlmEmbeddings(nodes, edges);
-      } catch (error) {
-        console.error('LLM embedding generation failed, falling back to random:', error);
-        // Fall back to random embeddings
-        embeddings = nodes.map((node) => ({
-          conceptId: node.id,
-          label: node.label,
-          domain: node.domain || 'default',
-          vector: generateDeterministicEmbedding(node.id + node.label, 128),
-        }));
-      }
-    } else {
-      // Use deterministic random embeddings
+    try {
+      const result = await generateSemanticEmbeddings(nodes);
+      embeddings = result.embeddings;
+      setEmbeddingSource({ kind: 'semantic', detail: result.model });
+    } catch (error) {
+      console.error('Semantic embedding failed, using placeholder vectors:', error);
       embeddings = nodes.map((node) => ({
         conceptId: node.id,
         label: node.label,
         domain: node.domain || 'default',
         vector: generateDeterministicEmbedding(node.id + node.label, 128),
       }));
+      setEmbeddingSource({
+        kind: 'placeholder',
+        detail: error instanceof Error ? error.message : String(error),
+      });
     }
 
     // Load into stores
@@ -247,7 +212,7 @@ export default function ManifoldPage() {
     setTimeout(() => {
       handleComputeUMAP();
     }, 100);
-  }, [pipelineTriples, loadGraph, setEmbeddings, handleComputeUMAP, useLlmEmbeddings, anthropicApiKey, generateLlmEmbeddings]);
+  }, [pipelineTriples, loadGraph, setEmbeddings, handleComputeUMAP, generateSemanticEmbeddings]);
 
   // Generate demo data (fallback)
   const handleGenerateDemo = useCallback(() => {
@@ -289,6 +254,7 @@ export default function ManifoldPage() {
     // Load into stores
     loadGraph({ nodes, edges });
     setEmbeddings(embeddings);
+    setEmbeddingSource({ kind: 'synthetic', detail: 'random clusters and random edges' });
 
     // Compute UMAP
     setTimeout(() => {
@@ -314,29 +280,15 @@ export default function ManifoldPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* LLM Embedding Toggle */}
-            {hasPipelineData && anthropicApiKey && (
-              <label className="flex items-center gap-2 text-sm text-gray-400 bg-gray-800 px-3 py-2 rounded-lg">
-                <input
-                  type="checkbox"
-                  checked={useLlmEmbeddings}
-                  onChange={(e) => setUseLlmEmbeddings(e.target.checked)}
-                  className="w-4 h-4 rounded bg-gray-700 border-gray-600"
-                  disabled={isGeneratingLlmEmbeddings}
-                />
-                <span>LLM Embeddings</span>
-              </label>
-            )}
-
             {nodeCount === 0 && (
               <>
                 {hasPipelineData && (
                   <button
                     onClick={handleLoadFromPipeline}
-                    disabled={isGeneratingLlmEmbeddings}
+                    disabled={isGeneratingEmbeddings}
                     className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors text-sm font-medium"
                   >
-                    {isGeneratingLlmEmbeddings ? 'Generating...' : `Load from Pipeline (${pipelineTriples.length} triples)`}
+                    {isGeneratingEmbeddings ? 'Embedding...' : `Load from Pipeline (${pipelineTriples.length} triples)`}
                   </button>
                 )}
                 <button
@@ -379,6 +331,21 @@ export default function ManifoldPage() {
             )}
           </div>
         </div>
+
+        {/* Embedding provenance */}
+        {nodeCount > 0 && embeddingSource && (
+          embeddingSource.kind === 'semantic' ? (
+            <p className="text-xs text-gray-500">
+              Embeddings: {embeddingSource.detail}, cosine neighbourhoods are semantic
+            </p>
+          ) : (
+            <div className="rounded-lg border border-amber-700 bg-amber-950/60 px-4 py-2 text-sm text-amber-200">
+              {embeddingSource.kind === 'placeholder'
+                ? <>Placeholder embeddings: the semantic model failed ({embeddingSource.detail}). Positions below carry no meaning; reload to retry.</>
+                : <>Synthetic demo data ({embeddingSource.detail}): positions and edges carry no meaning.</>}
+            </div>
+          )
+        )}
 
         {/* Pipeline Status */}
         {nodeCount === 0 && (
@@ -618,6 +585,11 @@ export default function ManifoldPage() {
     </div>
   );
 }
+
+type EmbeddingSource =
+  | { kind: 'semantic'; detail: string }
+  | { kind: 'placeholder'; detail: string }
+  | { kind: 'synthetic'; detail: string };
 
 // Helper function to infer domain from concept name
 function inferDomain(conceptName: string): string {
