@@ -143,15 +143,22 @@ export class CausalGraph {
     const edge = this.edges.get(id);
     if (!edge) return;
 
-    // Update adjacency lists
-    this.adjacencyList.get(edge.source)?.delete(edge.target);
-    this.reverseAdjacencyList.get(edge.target)?.delete(edge.source);
-
     // Update edge index
     this.edgeIndex.get(edge.source)?.delete(id);
     this.edgeIndex.get(edge.target)?.delete(id);
 
     this.edges.delete(id);
+
+    // Several edges (different relation types) may link the same ordered pair:
+    // only drop the adjacency once the last of them is gone.
+    const pairStillLinked = [...(this.edgeIndex.get(edge.source) ?? [])].some((edgeId) => {
+      const other = this.edges.get(edgeId);
+      return other?.source === edge.source && other.target === edge.target;
+    });
+    if (!pairStillLinked) {
+      this.adjacencyList.get(edge.source)?.delete(edge.target);
+      this.reverseAdjacencyList.get(edge.target)?.delete(edge.source);
+    }
   }
 
   getAllEdges(): CausalEdge[] {
@@ -489,8 +496,15 @@ export class CausalGraph {
     for (let i = 0; i < iterations; i++) {
       const newPr = new Map<string, number>();
 
+      // Nodes without out-links spread their score uniformly; without this the
+      // total mass leaks away and scores no longer sum to 1.
+      let danglingMass = 0;
       for (const node of nodes) {
-        let incomingScore = 0;
+        if (this.getOutDegree(node.id) === 0) danglingMass += pr.get(node.id) || 0;
+      }
+
+      for (const node of nodes) {
+        let incomingScore = danglingMass / n;
 
         // Sum contributions from incoming edges
         for (const sourceId of this.getInNeighbors(node.id)) {

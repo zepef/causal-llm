@@ -124,8 +124,8 @@ causal-llm/
 
 ### Prerequisites
 
-- Node.js 18+
-- Anthropic API key
+- Node.js 20+ (Linux, macOS or Windows)
+- Anthropic API key (or enter one per browser in Settings)
 
 ### Installation
 
@@ -135,12 +135,12 @@ npm install
 
 # Set up environment variables
 cp .env.example .env
-# Add your ANTHROPIC_API_KEY to .env
+# Optionally add a server-side ANTHROPIC_API_KEY to .env
 
 # Generate Prisma client
 npx prisma generate
 
-# Push database schema
+# Create the SQLite database (prisma/dev.db, not versioned)
 npx prisma db push
 
 # Run development server
@@ -152,9 +152,25 @@ Open [http://localhost:3000](http://localhost:3000) to view the application.
 ## Environment Variables
 
 ```env
-DATABASE_URL="file:./dev.db"
-ANTHROPIC_API_KEY="sk-ant-..."
+DATABASE_URL="file:./dev.db"      # relative to prisma/schema.prisma
+ANTHROPIC_API_KEY="sk-ant-..."    # optional server-side fallback
 ```
+
+### Upgrading an existing local database
+
+Concepts and triples are now scoped to their project (they used to be global,
+which silently dropped triples already present in another project), and saved
+rows keep the frontend IDs in a `clientId` column. An existing `prisma/dev.db`
+cannot be migrated in place: export what you need, then recreate it with
+`npx prisma db push --force-reset` and re-import.
+
+## Models
+
+Model IDs live in one place, `lib/llm/models.ts`: Claude Opus 5.5 (default),
+Sonnet 5.5 and Haiku 5.5. The model and the output budget chosen in Settings
+are sent with every LLM request. No temperature is sent: current Claude models
+reject sampling parameters. The output budget includes the model's thinking
+tokens, so keep it well above the size of the expected JSON answer.
 
 ## Key Components
 
@@ -241,7 +257,13 @@ The Manifold page (`/manifold`) provides:
 
 ```bash
 # Type check
+npm run typecheck
+
+# Lint
 npm run lint
+
+# Tests (Vitest; route tests run against a throwaway prisma/test.db)
+npm test
 
 # Build for production
 npm run build
