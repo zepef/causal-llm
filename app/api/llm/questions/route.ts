@@ -35,6 +35,7 @@ export async function POST(request: NextRequest) {
       model: model ?? DEFAULT_MODEL,
       systemPrompt: QUESTION_GENERATION_SYSTEM,
       apiKey,
+      signal: request.signal,
       maxTokens,
     });
 

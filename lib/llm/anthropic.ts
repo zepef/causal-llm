@@ -59,6 +59,8 @@ export interface CreateMessageOptions {
   maxTokens?: number;
   systemPrompt?: string;
   apiKey?: string;
+  /** Aborts the upstream call, e.g. the route's request.signal when the client stops. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -78,6 +80,7 @@ export async function createMessage(
     maxTokens = DEFAULT_MAX_TOKENS,
     systemPrompt,
     apiKey,
+    signal,
   } = options;
 
   const client = createAnthropicClient(apiKey);
@@ -92,7 +95,7 @@ export async function createMessage(
         content: prompt,
       },
     ],
-  });
+  }, { signal });
 
   if (response.stop_reason === 'refusal') {
     throw new Error(`Model ${model} declined the request (stop_reason: refusal)`);

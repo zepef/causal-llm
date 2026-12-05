@@ -211,6 +211,23 @@ with untrained weights on top of these embeddings.
 providers), but `next.config.ts` traces only the Linux x64 CPU runtime: the
 embedding route bundle is ~100 MB, under Vercel's 250 MB function limit.
 
+## Running LLM batches
+
+The auto-run pipeline (`lib/pipeline/runner.ts`) and the batch buttons of the
+Topics / Questions / Statements / Triples pages share the same behaviour:
+
+- **Concurrency**: at most *Parallel requests* (Settings, 1-8, default 3) in
+  flight at once.
+- **Stop / Cancel** aborts the in-flight requests (the routes forward the
+  abort to the Anthropic API) and starts no new one; results obtained so far
+  are kept.
+- **Errors** are shown per item with the route's message (e.g. truncation at
+  `max_tokens`); the run goes on without the failed items. An authentication
+  error (no key, invalid key) stops the run at once.
+- **Retries**: rate limits (429, honouring `Retry-After`), overload (529 is
+  answered as 503) and network errors are retried twice with exponential
+  backoff, on top of the SDK's own retries. Other failures are not retried.
+
 ## Causal queries
 
 Causal queries (causes, effects, ancestors, descendants, root causes, ultimate

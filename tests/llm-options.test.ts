@@ -11,13 +11,9 @@ import {
 import { migrateSettings } from '@/stores/settingsStore';
 
 const createMock = vi.hoisted(() => vi.fn());
-vi.mock('@anthropic-ai/sdk', () => {
-  class Anthropic {
-    messages = { create: createMock };
-    static AuthenticationError = class extends Error {};
-  }
-  return { default: Anthropic };
-});
+vi.mock('@anthropic-ai/sdk', async () =>
+  (await import('./setup/anthropic-sdk-mock')).createSdkMock(createMock)
+);
 
 function post(path: string, body: unknown) {
   return new NextRequest(`http://localhost${path}`, {
@@ -62,6 +58,7 @@ describe('settings migration (persisted v0 -> v1)', () => {
       anthropicApiKey: 'sk-test',
       llmModel: DEFAULT_MODEL,
       maxTokens: DEFAULT_MAX_TOKENS,
+      llmConcurrency: 3,
       maxTopicDepth: 4,
     });
   });
@@ -70,6 +67,7 @@ describe('settings migration (persisted v0 -> v1)', () => {
     expect(migrateSettings({ llmModel: 'claude-haiku-5-5', maxTokens: 8000 }, 1)).toEqual({
       llmModel: 'claude-haiku-5-5',
       maxTokens: 8000,
+      llmConcurrency: 3,
     });
     expect(migrateSettings({ maxTokens: 999_999 }, 1).maxTokens).toBe(32000);
   });

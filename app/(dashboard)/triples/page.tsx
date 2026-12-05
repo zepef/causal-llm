@@ -2,21 +2,11 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { getLlmRequestOptions } from '@/stores/settingsStore';
+import { extractTriples, type ExtractedConcept, type ExtractedTriple } from '@/lib/llm/api';
+import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
 import { BatchProgress } from '@/components/ui/BatchProgress';
-import type { CausalTriple, CausalStatement, RelationType } from '@/types/graph';
-
-interface ExtractedTriple extends CausalTriple {
-  id: string;
-  statementId?: string;
-  statementText?: string;
-}
-
-interface ExtractedConcept {
-  name: string;
-  normalized: string;
-}
+import type { CausalStatement, RelationType } from '@/types/graph';
 
 const relationColors: Record<string, string> = {
   causes: 'bg-red-600',
@@ -69,47 +59,10 @@ export default function TriplesPage() {
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<CausalStatement, { triples: ExtractedTriple[]; concepts: ExtractedConcept[] }>();
 
   // Extract triples for a single statement
-  const extractTriplesForStatement = useCallback(async (
-    statementText: string,
-    statementId: string
-  ): Promise<{ triples: ExtractedTriple[]; concepts: ExtractedConcept[] }> => {
-    const response = await fetch('/api/llm/triples', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        statement: statementText,
-        statementId,
-        ...getLlmRequestOptions(),
-      }),
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error || 'Failed to extract triples');
-    }
-
-    const data = await response.json();
-    const extractedTriples = data.triples.map((t: {
-      id: string;
-      source: string;
-      relation: RelationType;
-      target: string;
-      confidence: number;
-    }) => ({
-      id: t.id,
-      source: t.source,
-      relation: t.relation,
-      target: t.target,
-      confidence: t.confidence,
-      statementId,
-      statementText,
-    }));
-
-    return {
-      triples: extractedTriples,
-      concepts: data.concepts,
-    };
-  }, []);
+  const extractTriplesForStatement = useCallback(
+    (statementText: string, statementId: string) => extractTriples({ id: statementId, text: statementText }),
+    []
+  );
 
   // Handle manual statement submission
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -181,6 +134,7 @@ export default function TriplesPage() {
 
     const selectedStatements = pipelineStatements.filter(s => selectedStatementIds.has(s.id));
 
+    const failures: string[] = [];
     for (const statement of selectedStatements) {
       try {
         setExtractingStatementId(statement.id);
@@ -199,8 +153,11 @@ export default function TriplesPage() {
           statementId: t.statementId,
         })));
       } catch (err) {
-        console.error(`Failed to extract for statement:`, err);
+        failures.push(`${statement.text.slice(0, 60)}: ${errorMessage(err)}`);
       }
+    }
+    if (failures.length > 0) {
+      setError(`${failures.length}/${selectedStatements.length} statement(s) failed. ${failures.join(' | ')}`);
     }
 
     setExtractingStatementId(null);
@@ -218,9 +175,7 @@ export default function TriplesPage() {
 
     await processBatch({
       items: statementsWithoutTriples,
-      processor: async (statement) => {
-        return extractTriplesForStatement(statement.text, statement.id);
-      },
+      processor: (statement, signal) => extractTriples(statement, { signal }),
       onItemComplete: (statement, result) => {
         setTriples((prev) => [...prev, ...result.triples]);
         setConcepts((prev) => {
@@ -239,7 +194,6 @@ export default function TriplesPage() {
         );
       },
       getItemLabel: (statement) => statement.text.slice(0, 50) + '...',
-      delayBetweenItems: 1000,
     });
   };
 

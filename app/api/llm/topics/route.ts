@@ -43,6 +43,7 @@ export async function POST(request: NextRequest) {
       model: model ?? DEFAULT_MODEL,
       systemPrompt: TOPIC_EXPANSION_SYSTEM,
       apiKey,
+      signal: request.signal,
       maxTokens,
     });
 

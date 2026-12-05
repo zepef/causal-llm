@@ -1,8 +1,12 @@
 // DEMOCRITUS - Batch Processing Hook
-// Run LLM operations on multiple items in sequence with progress tracking
+// Run an LLM operation over many items: bounded concurrency (Settings),
+// real cancellation (in-flight requests are aborted), per-item errors, and a
+// stop on authentication errors, which every further item would repeat.
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { runPool } from '@/lib/async/pool';
+import { errorMessage, isAbortError, isFatalError } from '@/lib/llm/client';
 
 export interface BatchProgress {
   total: number;
@@ -14,112 +18,94 @@ export interface BatchProgress {
 
 interface BatchProcessorOptions<T, R> {
   items: T[];
-  processor: (item: T, apiKey?: string) => Promise<R>;
+  /** Pass the signal on to the request (e.g. the PostOptions of lib/llm/api). */
+  processor: (item: T, signal: AbortSignal) => Promise<R>;
   onItemComplete?: (item: T, result: R, index: number) => void;
   onComplete?: (results: R[]) => void;
   onError?: (item: T, error: Error, index: number) => void;
   getItemLabel?: (item: T) => string;
-  delayBetweenItems?: number;
 }
 
-export function useBatchProcessor<T, R>() {
-  const [progress, setProgress] = useState<BatchProgress>({
-    total: 0,
-    completed: 0,
-    current: '',
-    isRunning: false,
-    errors: [],
-  });
+const idle: BatchProgress = { total: 0, completed: 0, current: '', isRunning: false, errors: [] };
 
-  const abortRef = useRef(false);
-  const anthropicApiKey = useSettingsStore((s) => s.anthropicApiKey);
+export function useBatchProcessor<T, R>() {
+  const [progress, setProgress] = useState<BatchProgress>(idle);
+  const controllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => controllerRef.current?.abort(), []);
 
   const processBatch = useCallback(async (options: BatchProcessorOptions<T, R>) => {
-    const {
-      items,
-      processor,
-      onItemComplete,
-      onComplete,
-      onError,
-      getItemLabel = () => 'item',
-      delayBetweenItems = 500,
-    } = options;
+    const { items, processor, onItemComplete, onComplete, onError, getItemLabel = () => 'item' } = options;
+    if (items.length === 0 || controllerRef.current) return [];
 
-    if (items.length === 0) {
-      return [];
-    }
-
-    abortRef.current = false;
-    const results: R[] = [];
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    const concurrency = useSettingsStore.getState().llmConcurrency;
+    const inFlight = new Set<string>();
     const errors: string[] = [];
+    let completed = 0;
 
-    setProgress({
-      total: items.length,
-      completed: 0,
-      current: getItemLabel(items[0]),
-      isRunning: true,
-      errors: [],
-    });
+    setProgress({ total: items.length, completed: 0, current: '', isRunning: true, errors: [] });
 
-    for (let i = 0; i < items.length; i++) {
-      if (abortRef.current) {
-        setProgress((p) => ({ ...p, isRunning: false, current: 'Cancelled' }));
-        break;
+    const outcomes = await runPool(
+      items,
+      async (item) => {
+        const label = getItemLabel(item);
+        inFlight.add(label);
+        setProgress((p) => ({ ...p, current: [...inFlight].join(' · ') }));
+        try {
+          return await processor(item, controller.signal);
+        } finally {
+          inFlight.delete(label);
+        }
+      },
+      {
+        concurrency,
+        signal: controller.signal,
+        isFatal: isFatalError,
+        onSettled: (o) => {
+          // Skipped and aborted items were not done: they stay out of the count.
+          if (o.status === 'skipped' || (o.status === 'rejected' && isAbortError(o.error))) return;
+          completed++;
+          if (o.status === 'fulfilled') {
+            onItemComplete?.(o.item, o.value, o.index);
+          } else {
+            errors.push(`${getItemLabel(o.item)}: ${errorMessage(o.error)}`);
+            onError?.(o.item, o.error instanceof Error ? o.error : new Error(String(o.error)), o.index);
+          }
+          setProgress((p) => ({
+            ...p,
+            completed,
+            current: [...inFlight].join(' · '),
+            errors: [...errors],
+          }));
+        },
       }
+    );
 
-      const item = items[i];
-      const label = getItemLabel(item);
+    const fatal = outcomes.find((o) => o.status === 'rejected' && isFatalError(o.error));
+    const skipped = outcomes.filter((o) => o.status === 'skipped').length;
+    const current = controller.signal.aborted
+      ? `Cancelled (${completed}/${items.length} done)`
+      : fatal
+        ? `Stopped: ${errorMessage((fatal as { error: unknown }).error)}`
+        : skipped
+          ? `Stopped with ${skipped} item(s) not processed`
+          : 'Complete';
+    setProgress((p) => ({ ...p, isRunning: false, current }));
+    controllerRef.current = null;
 
-      setProgress((p) => ({
-        ...p,
-        current: label,
-      }));
-
-      try {
-        const result = await processor(item, anthropicApiKey || undefined);
-        results.push(result);
-        onItemComplete?.(item, result, i);
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        errors.push(`${label}: ${errorMessage}`);
-        onError?.(item, error as Error, i);
-      }
-
-      setProgress((p) => ({
-        ...p,
-        completed: i + 1,
-        errors,
-      }));
-
-      // Delay between items to avoid rate limiting
-      if (i < items.length - 1 && delayBetweenItems > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delayBetweenItems));
-      }
-    }
-
-    setProgress((p) => ({
-      ...p,
-      isRunning: false,
-      current: 'Complete',
-    }));
-
+    const results = outcomes.flatMap((o) => (o.status === 'fulfilled' ? [o.value] : []));
     onComplete?.(results);
     return results;
-  }, [anthropicApiKey]);
+  }, []);
 
+  /** Aborts in-flight requests and starts no new item. */
   const abort = useCallback(() => {
-    abortRef.current = true;
+    controllerRef.current?.abort();
   }, []);
 
-  const reset = useCallback(() => {
-    setProgress({
-      total: 0,
-      completed: 0,
-      current: '',
-      isRunning: false,
-      errors: [],
-    });
-  }, []);
+  const reset = useCallback(() => setProgress(idle), []);
 
   return {
     progress,

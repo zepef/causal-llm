@@ -2,7 +2,10 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore, getLlmRequestOptions } from '@/stores/settingsStore';
+import { useSettingsStore } from '@/stores/settingsStore';
+import { useCanCallLlm } from '@/hooks/useServerKeyStatus';
+import { generateStatements } from '@/lib/llm/api';
+import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalStatement, CausalQuestion } from '@/types/graph';
@@ -43,49 +46,16 @@ export default function StatementsPage() {
 
   // Settings store - get API key
   const anthropicApiKey = useSettingsStore((state) => state.anthropicApiKey);
+  const canCallLlm = useCanCallLlm(anthropicApiKey);
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<CausalQuestion, CausalStatement[]>();
 
   // Generate statements for a single question
-  const generateStatementsForQuestion = useCallback(async (
-    questionText: string,
-    questionId: string
-  ): Promise<CausalStatement[]> => {
-    const response = await fetch('/api/llm/statements', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        question: questionText,
-        questionId,
-        ...getLlmRequestOptions(),
-      }),
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error || 'Failed to generate statements');
-    }
-
-    const data = await response.json();
-    return data.statements.map((s: {
-      id: string;
-      text: string;
-      cause: string;
-      effect: string;
-      mechanism: string;
-      confidence: number;
-    }) => ({
-      id: s.id,
-      text: s.text,
-      cause: s.cause,
-      effect: s.effect,
-      mechanism: s.mechanism,
-      confidence: s.confidence,
-      questionId,
-      triples: [],
-    }));
-  }, []);
+  const generateStatementsForQuestion = useCallback(
+    (questionText: string, questionId: string) => generateStatements({ id: questionId, text: questionText }),
+    []
+  );
 
   // Handle manual question submission
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -135,6 +105,7 @@ export default function StatementsPage() {
 
     const selectedQuestions = pipelineQuestions.filter(q => selectedQuestionIds.has(q.id));
 
+    const failures: string[] = [];
     for (const question of selectedQuestions) {
       try {
         setGeneratingQuestionId(question.id);
@@ -142,8 +113,11 @@ export default function StatementsPage() {
         setStatements(prev => [...prev, ...newStatements]);
         addStatements(newStatements);
       } catch (err) {
-        console.error(`Failed to generate for ${question.text}:`, err);
+        failures.push(`${question.text.slice(0, 60)}: ${errorMessage(err)}`);
       }
+    }
+    if (failures.length > 0) {
+      setError(`${failures.length}/${selectedQuestions.length} question(s) failed. ${failures.join(' | ')}`);
     }
 
     setGeneratingQuestionId(null);
@@ -164,46 +138,12 @@ export default function StatementsPage() {
 
     await processBatch({
       items: questionsWithoutStatements,
-      processor: async (question) => {
-        const response = await fetch('/api/llm/statements', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            question: question.text,
-            questionId: question.id,
-            ...getLlmRequestOptions(),
-          }),
-        });
-
-        if (!response.ok) {
-          throw new Error('Failed to generate statements');
-        }
-
-        const data = await response.json();
-        return data.statements.map((s: {
-          id: string;
-          text: string;
-          cause: string;
-          effect: string;
-          mechanism: string;
-          confidence: number;
-        }) => ({
-          id: s.id,
-          text: s.text,
-          cause: s.cause,
-          effect: s.effect,
-          mechanism: s.mechanism,
-          confidence: s.confidence,
-          questionId: question.id,
-          triples: [],
-        }));
-      },
+      processor: (question, signal) => generateStatements(question, { signal }),
       onItemComplete: (_, result) => {
         setStatements((prev) => [...prev, ...result]);
         addStatements(result);
       },
       getItemLabel: (q) => q.text.slice(0, 50) + '...',
-      delayBetweenItems: 1000,
     });
   };
 
@@ -312,7 +252,7 @@ export default function StatementsPage() {
                 {/* Generate All Button */}
                 <button
                   onClick={handleGenerateForAll}
-                  disabled={isBatchRunning || !anthropicApiKey}
+                  disabled={isBatchRunning || !canCallLlm}
                   className="w-full mb-3 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
                 >
                   {isBatchRunning ? 'Processing...' : 'Generate All'}

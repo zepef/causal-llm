@@ -122,6 +122,7 @@ export const usePipelineStore = create<PipelineState>()(
       set((state) => {
         state.stage = stage;
         state.progress = null;
+        if (stage === 'complete') state.isRunning = false;
       }),
 
     setProgress: (progress) =>

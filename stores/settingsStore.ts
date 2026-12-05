@@ -20,6 +20,8 @@ interface SettingsState {
   // LLM Settings
   llmModel: LlmModelId;
   maxTokens: number;
+  /** Parallel LLM requests in batch operations and the auto-run pipeline. */
+  llmConcurrency: number;
 
   // Pipeline Settings
   maxTopicDepth: number;
@@ -35,6 +37,7 @@ interface SettingsState {
   setAnthropicApiKey: (key: string) => void;
   setLlmModel: (model: SettingsState['llmModel']) => void;
   setMaxTokens: (tokens: number) => void;
+  setLlmConcurrency: (n: number) => void;
   setMaxTopicDepth: (depth: number) => void;
   setQuestionsPerTopic: (count: number) => void;
   setStatementsPerQuestion: (count: number) => void;
@@ -49,6 +52,15 @@ function clampMaxTokens(tokens: number): number {
   return Math.min(MAX_MAX_TOKENS, Math.max(MIN_MAX_TOKENS, Math.round(tokens)));
 }
 
+export const MIN_CONCURRENCY = 1;
+export const MAX_CONCURRENCY = 8;
+export const DEFAULT_CONCURRENCY = 3;
+
+function clampConcurrency(n: unknown): number {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return DEFAULT_CONCURRENCY;
+  return Math.min(MAX_CONCURRENCY, Math.max(MIN_CONCURRENCY, Math.round(n)));
+}
+
 export function migrateSettings(persisted: unknown, version = 0): Partial<SettingsState> {
   const state = { ...((persisted ?? {}) as Record<string, unknown>) };
   delete state.temperature;
@@ -59,6 +71,7 @@ export function migrateSettings(persisted: unknown, version = 0): Partial<Settin
     version >= 1 && typeof state.maxTokens === 'number'
       ? clampMaxTokens(state.maxTokens)
       : DEFAULT_MAX_TOKENS;
+  state.llmConcurrency = clampConcurrency(state.llmConcurrency);
   return state as Partial<SettingsState>;
 }
 
@@ -66,6 +79,7 @@ const defaultSettings = {
   anthropicApiKey: '',
   llmModel: DEFAULT_MODEL,
   maxTokens: DEFAULT_MAX_TOKENS,
+  llmConcurrency: DEFAULT_CONCURRENCY,
   maxTopicDepth: 3,
   questionsPerTopic: 5,
   statementsPerQuestion: 3,
@@ -82,6 +96,7 @@ export const useSettingsStore = create<SettingsState>()(
       setAnthropicApiKey: (key) => set({ anthropicApiKey: key }),
       setLlmModel: (model) => set({ llmModel: model }),
       setMaxTokens: (tokens) => set({ maxTokens: clampMaxTokens(tokens) }),
+      setLlmConcurrency: (n) => set({ llmConcurrency: clampConcurrency(n) }),
       setMaxTopicDepth: (depth) => set({ maxTopicDepth: depth }),
       setQuestionsPerTopic: (count) => set({ questionsPerTopic: count }),
       setStatementsPerQuestion: (count) => set({ statementsPerQuestion: count }),
@@ -92,9 +107,9 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'democritus-settings',
-      version: 1,
+      version: 2,
       // v0 stored retired model IDs, a 1024-8192 token range and a temperature
-      // that current models reject: map them onto the v1 shape.
+      // that current models reject: map them onto the v1 shape. v2 adds llmConcurrency.
       migrate: (persisted, version) => migrateSettings(persisted, version),
     }
   )

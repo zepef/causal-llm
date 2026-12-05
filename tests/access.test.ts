@@ -2,21 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const createMock = vi.hoisted(() => vi.fn());
-vi.mock('@anthropic-ai/sdk', () => {
-  class Anthropic {
-    apiKey: string;
-    messages = { create: createMock };
-    static AuthenticationError = class extends Error {};
-    constructor(opts: { apiKey: string }) {
-      this.apiKey = opts.apiKey;
-      createMock.mockImplementation(async () => ({
-        stop_reason: 'end_turn',
-        content: [{ type: 'text', text: '{"statements":[]}' }],
-      }));
-    }
-  }
-  return { default: Anthropic };
-});
+vi.mock('@anthropic-ai/sdk', async () =>
+  (await import('./setup/anthropic-sdk-mock')).createSdkMock(createMock)
+);
 
 import { isAuthorized, serverApiKeyAllowed } from '@/lib/auth/access';
 import { resolveApiKey } from '@/lib/llm/anthropic';

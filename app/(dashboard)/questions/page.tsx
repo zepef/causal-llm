@@ -2,7 +2,10 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore, getLlmRequestOptions } from '@/stores/settingsStore';
+import { useSettingsStore } from '@/stores/settingsStore';
+import { useCanCallLlm } from '@/hooks/useServerKeyStatus';
+import { generateQuestions } from '@/lib/llm/api';
+import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalQuestion, TopicNode } from '@/types/graph';
@@ -37,45 +40,17 @@ export default function QuestionsPage() {
 
   // Settings store - get API key
   const anthropicApiKey = useSettingsStore((state) => state.anthropicApiKey);
+  const canCallLlm = useCanCallLlm(anthropicApiKey);
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<TopicNode, CausalQuestion[]>();
 
   // Generate questions for a single topic
-  const generateQuestionsForTopic = useCallback(async (
-    topicName: string,
-    topicId: string
-  ): Promise<CausalQuestion[]> => {
-    const response = await fetch('/api/llm/questions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        topic: topicName,
-        topicId,
-        existingQuestions: questions.map(q => q.text),
-        ...getLlmRequestOptions(),
-      }),
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error || 'Failed to generate questions');
-    }
-
-    const data = await response.json();
-    return data.questions.map((q: {
-      id: string;
-      text: string;
-      type: 'cause' | 'effect' | 'mechanism' | 'condition';
-      variables: string[];
-    }) => ({
-      id: q.id,
-      text: q.text,
-      type: q.type,
-      variables: q.variables,
-      topicId,
-    }));
-  }, [questions]);
+  const generateQuestionsForTopic = useCallback(
+    (topicName: string, topicId: string) =>
+      generateQuestions({ id: topicId, name: topicName }, questions.map((q) => q.text)),
+    [questions]
+  );
 
   // Handle manual topic submission
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -125,6 +100,7 @@ export default function QuestionsPage() {
 
     const selectedTopics = pipelineTopics.filter(t => selectedTopicIds.has(t.id));
 
+    const failures: string[] = [];
     for (const topic of selectedTopics) {
       try {
         setGeneratingTopicId(topic.id);
@@ -132,8 +108,11 @@ export default function QuestionsPage() {
         setQuestions(prev => [...prev, ...newQuestions]);
         addQuestions(newQuestions);
       } catch (err) {
-        console.error(`Failed to generate for ${topic.name}:`, err);
+        failures.push(`${topic.name}: ${errorMessage(err)}`);
       }
+    }
+    if (failures.length > 0) {
+      setError(`${failures.length}/${selectedTopics.length} topic(s) failed. ${failures.join(' | ')}`);
     }
 
     setGeneratingTopicId(null);
@@ -155,42 +134,13 @@ export default function QuestionsPage() {
 
     await processBatch({
       items: topicsWithoutQuestions,
-      processor: async (topic) => {
-        const response = await fetch('/api/llm/questions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            topic: topic.name,
-            topicId: topic.id,
-            existingQuestions: questions.map(q => q.text),
-            ...getLlmRequestOptions(),
-          }),
-        });
-
-        if (!response.ok) {
-          throw new Error('Failed to generate questions');
-        }
-
-        const data = await response.json();
-        return data.questions.map((q: {
-          id: string;
-          text: string;
-          type: 'cause' | 'effect' | 'mechanism' | 'condition';
-          variables: string[];
-        }) => ({
-          id: q.id,
-          text: q.text,
-          type: q.type,
-          variables: q.variables,
-          topicId: topic.id,
-        }));
-      },
+      processor: (topic, signal) =>
+        generateQuestions(topic, usePipelineStore.getState().questions.map((q) => q.text), { signal }),
       onItemComplete: (_, result) => {
         setQuestions((prev) => [...prev, ...result]);
         addQuestions(result);
       },
       getItemLabel: (topic) => topic.name,
-      delayBetweenItems: 1000, // 1 second delay to avoid rate limiting
     });
   };
 
@@ -290,7 +240,7 @@ export default function QuestionsPage() {
                 {/* Generate All Button */}
                 <button
                   onClick={handleGenerateForAll}
-                  disabled={isBatchRunning || !anthropicApiKey}
+                  disabled={isBatchRunning || !canCallLlm}
                   className="w-full mb-3 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
                 >
                   {isBatchRunning ? 'Processing...' : 'Generate All'}

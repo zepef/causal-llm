@@ -4,7 +4,8 @@
 // Configure API keys, LLM parameters, and visualization options
 
 import { useState, useEffect } from 'react';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useServerKeyStatus } from '@/hooks/useServerKeyStatus';
+import { useSettingsStore, MIN_CONCURRENCY, MAX_CONCURRENCY } from '@/stores/settingsStore';
 import { ExportImport } from '@/components/ui/ExportImport';
 import { LLM_MODELS, MIN_MAX_TOKENS, MAX_MAX_TOKENS, type LlmModelId } from '@/lib/llm/models';
 
@@ -18,6 +19,7 @@ export default function SettingsPage() {
     anthropicApiKey,
     llmModel,
     maxTokens,
+    llmConcurrency,
     maxTopicDepth,
     questionsPerTopic,
     statementsPerQuestion,
@@ -27,6 +29,7 @@ export default function SettingsPage() {
     setAnthropicApiKey,
     setLlmModel,
     setMaxTokens,
+    setLlmConcurrency,
     setMaxTopicDepth,
     setQuestionsPerTopic,
     setStatementsPerQuestion,
@@ -36,18 +39,10 @@ export default function SettingsPage() {
     resetToDefaults,
   } = useSettingsStore();
 
-  const [serverKey, setServerKey] = useState<{
-    accessProtected: boolean;
-    serverKeyConfigured: boolean;
-    serverKeyUsable: boolean;
-  } | null>(null);
+  const serverKey = useServerKeyStatus();
 
   useEffect(() => {
     setMounted(true);
-    fetch('/api/settings/server-key')
-      .then((r) => (r.ok ? r.json() : null))
-      .then(setServerKey)
-      .catch(() => setServerKey(null));
   }, []);
 
   const testApiKey = async () => {
@@ -197,6 +192,25 @@ export default function SettingsPage() {
             />
             <p className="text-xs text-gray-500 mt-1">
               Includes the model&apos;s thinking tokens; too low truncates answers
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-300 mb-2">
+              Parallel requests: {llmConcurrency}
+            </label>
+            <input
+              type="range"
+              min={MIN_CONCURRENCY}
+              max={MAX_CONCURRENCY}
+              step="1"
+              value={llmConcurrency}
+              onChange={(e) => setLlmConcurrency(parseInt(e.target.value))}
+              className="w-full"
+            />
+            <p className="text-xs text-gray-500 mt-1">
+              LLM requests in flight during batch runs and the auto-run pipeline. Higher is faster
+              but hits the API rate limit sooner (rate-limited requests are retried with backoff).
             </p>
           </div>
         </div>

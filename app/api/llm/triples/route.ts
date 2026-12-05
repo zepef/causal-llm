@@ -36,16 +36,16 @@ export async function POST(request: NextRequest) {
 
     // Check if batch or single request
     if (Array.isArray(body.statements)) {
-      return await handleBatchExtraction(body);
+      return await handleBatchExtraction(body, request.signal);
     } else {
-      return await handleSingleExtraction(body);
+      return await handleSingleExtraction(body, request.signal);
     }
   } catch (error) {
     return llmErrorResponse(error, 'Failed to extract triples');
   }
 }
 
-async function handleSingleExtraction(body: unknown) {
+async function handleSingleExtraction(body: unknown, signal: AbortSignal) {
   const { statement, statementId, apiKey, model, maxTokens } = singleRequestSchema.parse(body);
 
   // Generate the prompt
@@ -56,6 +56,7 @@ async function handleSingleExtraction(body: unknown) {
     model: model ?? DEFAULT_MODEL,
     systemPrompt: TRIPLE_EXTRACTION_SYSTEM,
     apiKey,
+    signal,
     maxTokens,
   });
 
@@ -102,7 +103,7 @@ async function handleSingleExtraction(body: unknown) {
   });
 }
 
-async function handleBatchExtraction(body: unknown) {
+async function handleBatchExtraction(body: unknown, signal: AbortSignal) {
   const { statements, apiKey, model, maxTokens } = batchRequestSchema.parse(body);
 
   // Generate the batch prompt
@@ -113,6 +114,7 @@ async function handleBatchExtraction(body: unknown) {
     model: model ?? DEFAULT_MODEL,
     systemPrompt: TRIPLE_EXTRACTION_SYSTEM,
     apiKey,
+    signal,
     maxTokens,
   });
 
