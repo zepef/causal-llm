@@ -6,6 +6,7 @@ import { extractTriples, type ExtractedConcept, type ExtractedTriple } from '@/l
 import { errorMessage } from '@/lib/llm/client';
 import { normalizeConceptName } from '@/lib/graph/CausalGraph';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
+import { usePipelineRunnerStore } from '@/stores/pipelineRunnerStore';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalStatement, RelationType } from '@/types/graph';
 
@@ -79,6 +80,9 @@ export default function TriplesPage() {
     return Array.from(byNormalized.values());
   }, [pipelineTriples]);
   const addTriples = usePipelineStore((state) => state.addTriples);
+
+  // A full pipeline run fills the same store: a batch here would duplicate its requests
+  const isPipelineRunning = usePipelineRunnerStore((s) => s.isRunning);
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<CausalStatement, { triples: ExtractedTriple[]; concepts: ExtractedConcept[] }>();
@@ -174,6 +178,7 @@ export default function TriplesPage() {
 
   // Generate triples for all statements without triples (batch)
   const handleGenerateForAll = async () => {
+    if (usePipelineRunnerStore.getState().isRunning) return;
     const statementsWithoutTriples = pipelineStatements.filter(
       (s) => !triples.some((t) => t.statementId === s.id)
     );
@@ -305,7 +310,8 @@ export default function TriplesPage() {
                   </button>
                   <button
                     onClick={handleGenerateForAll}
-                    disabled={isBatchRunning || pipelineStatements.every((s) => triples.some((t) => t.statementId === s.id))}
+                    title={isPipelineRunning ? 'Disabled while the pipeline is running' : undefined}
+                    disabled={isBatchRunning || isPipelineRunning || pipelineStatements.every((s) => triples.some((t) => t.statementId === s.id))}
                     className="text-xs px-2 py-1 bg-purple-600/30 text-purple-400 rounded hover:bg-purple-600/50 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isBatchRunning ? 'Processing...' : 'Generate All'}

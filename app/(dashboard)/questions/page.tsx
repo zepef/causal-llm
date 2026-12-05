@@ -6,6 +6,7 @@ import { useHasApiKey } from '@/stores/settingsStore';
 import { generateQuestions } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
+import { usePipelineRunnerStore } from '@/stores/pipelineRunnerStore';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalQuestion, TopicNode } from '@/types/graph';
 
@@ -40,6 +41,9 @@ export default function QuestionsPage() {
 
   // A saved key or a usable server key; unknown status lets the server answer
   const canCallLlm = useHasApiKey();
+
+  // A full pipeline run fills the same store: a batch here would duplicate its requests
+  const isPipelineRunning = usePipelineRunnerStore((s) => s.isRunning);
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<TopicNode, CausalQuestion[]>();
@@ -118,6 +122,7 @@ export default function QuestionsPage() {
 
   // Batch generate for all topics
   const handleGenerateForAll = async () => {
+    if (usePipelineRunnerStore.getState().isRunning) return;
     // Filter to topics without questions
     const topicsWithoutQuestions = pipelineTopics.filter(
       (t) => !questions.some((q) => q.topicId === t.id)
@@ -235,7 +240,8 @@ export default function QuestionsPage() {
                 {/* Generate All Button */}
                 <button
                   onClick={handleGenerateForAll}
-                  disabled={isBatchRunning || !canCallLlm}
+                  disabled={isBatchRunning || isPipelineRunning || !canCallLlm}
+                  title={isPipelineRunning ? 'Disabled while the pipeline is running' : undefined}
                   className="w-full mb-3 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
                 >
                   {isBatchRunning ? 'Processing...' : 'Generate All'}

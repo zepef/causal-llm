@@ -6,6 +6,7 @@ import { useHasApiKey } from '@/stores/settingsStore';
 import { generateStatements } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
+import { usePipelineRunnerStore } from '@/stores/pipelineRunnerStore';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalStatement, CausalQuestion } from '@/types/graph';
 
@@ -46,6 +47,9 @@ export default function StatementsPage() {
 
   // A saved key or a usable server key; unknown status lets the server answer
   const canCallLlm = useHasApiKey();
+
+  // A full pipeline run fills the same store: a batch here would duplicate its requests
+  const isPipelineRunning = usePipelineRunnerStore((s) => s.isRunning);
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<CausalQuestion, CausalStatement[]>();
@@ -123,6 +127,7 @@ export default function StatementsPage() {
 
   // Batch generate for all questions
   const handleGenerateForAll = async () => {
+    if (usePipelineRunnerStore.getState().isRunning) return;
     const questionsWithoutStatements = pipelineQuestions.filter(
       (q) => !statements.some((s) => s.questionId === q.id)
     );
@@ -247,7 +252,8 @@ export default function StatementsPage() {
                 {/* Generate All Button */}
                 <button
                   onClick={handleGenerateForAll}
-                  disabled={isBatchRunning || !canCallLlm}
+                  disabled={isBatchRunning || isPipelineRunning || !canCallLlm}
+                  title={isPipelineRunning ? 'Disabled while the pipeline is running' : undefined}
                   className="w-full mb-3 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
                 >
                   {isBatchRunning ? 'Processing...' : 'Generate All'}
