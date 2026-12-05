@@ -6,6 +6,18 @@ import * as tf from '@tensorflow/tfjs';
 import type { SimplicialComplex } from '@/types/graph';
 
 /**
+ * Wrap a freshly created tensor in a variable and release the tensor.
+ * tf.variable() shares the tensor's data and adds a reference to it, so if the
+ * initial tensor is not disposed, variable.dispose() never frees the memory and
+ * every transformer instance leaks its weights.
+ */
+function ownedVariable(initialValue: tf.Tensor): tf.Variable {
+  const variable = tf.variable(initialValue);
+  initialValue.dispose();
+  return variable;
+}
+
+/**
  * Configuration for the Geometric Transformer
  */
 export interface GeometricTransformerConfig {
@@ -50,16 +62,16 @@ class MultiHeadAttention {
     const initializerV = tf.initializers.glorotUniform({});
     const initializerO = tf.initializers.glorotUniform({});
 
-    this.wq = tf.variable(
+    this.wq = ownedVariable(
       initializerQ.apply([embeddingDim, numHeads * this.keyDim]) as tf.Tensor
     );
-    this.wk = tf.variable(
+    this.wk = ownedVariable(
       initializerK.apply([embeddingDim, numHeads * this.keyDim]) as tf.Tensor
     );
-    this.wv = tf.variable(
+    this.wv = ownedVariable(
       initializerV.apply([embeddingDim, numHeads * this.keyDim]) as tf.Tensor
     );
-    this.wo = tf.variable(
+    this.wo = ownedVariable(
       initializerO.apply([numHeads * this.keyDim, embeddingDim]) as tf.Tensor
     );
   }
@@ -141,10 +153,10 @@ class FeedForward {
     const initializer1 = tf.initializers.glorotUniform({});
     const initializer2 = tf.initializers.glorotUniform({});
 
-    this.w1 = tf.variable(initializer1.apply([embeddingDim, hiddenDim]) as tf.Tensor);
-    this.w2 = tf.variable(initializer2.apply([hiddenDim, embeddingDim]) as tf.Tensor);
-    this.b1 = tf.variable(tf.zeros([hiddenDim]));
-    this.b2 = tf.variable(tf.zeros([embeddingDim]));
+    this.w1 = ownedVariable(initializer1.apply([embeddingDim, hiddenDim]) as tf.Tensor);
+    this.w2 = ownedVariable(initializer2.apply([hiddenDim, embeddingDim]) as tf.Tensor);
+    this.b1 = ownedVariable(tf.zeros([hiddenDim]));
+    this.b2 = ownedVariable(tf.zeros([embeddingDim]));
   }
 
   call(x: tf.Tensor3D): tf.Tensor3D {
@@ -183,15 +195,15 @@ class SimplicialTransformerLayer {
     this.useLayerNorm = config.useLayerNorm;
 
     if (this.useLayerNorm) {
-      this.layerNorm1Scale = tf.variable(tf.ones([config.embeddingDim]));
-      this.layerNorm1Bias = tf.variable(tf.zeros([config.embeddingDim]));
-      this.layerNorm2Scale = tf.variable(tf.ones([config.embeddingDim]));
-      this.layerNorm2Bias = tf.variable(tf.zeros([config.embeddingDim]));
+      this.layerNorm1Scale = ownedVariable(tf.ones([config.embeddingDim]));
+      this.layerNorm1Bias = ownedVariable(tf.zeros([config.embeddingDim]));
+      this.layerNorm2Scale = ownedVariable(tf.ones([config.embeddingDim]));
+      this.layerNorm2Bias = ownedVariable(tf.zeros([config.embeddingDim]));
     } else {
-      this.layerNorm1Scale = tf.variable(tf.ones([1]));
-      this.layerNorm1Bias = tf.variable(tf.zeros([1]));
-      this.layerNorm2Scale = tf.variable(tf.ones([1]));
-      this.layerNorm2Bias = tf.variable(tf.zeros([1]));
+      this.layerNorm1Scale = ownedVariable(tf.ones([1]));
+      this.layerNorm1Bias = ownedVariable(tf.zeros([1]));
+      this.layerNorm2Scale = ownedVariable(tf.ones([1]));
+      this.layerNorm2Bias = ownedVariable(tf.zeros([1]));
     }
   }
 
@@ -257,9 +269,9 @@ export class GeometricTransformer {
     this.triangleLayers = [];
 
     // Placeholder variables - will be initialized on first use
-    this.edgeAggregationW = tf.variable(tf.zeros([1]));
-    this.triangleAggregationW = tf.variable(tf.zeros([1]));
-    this.finalProjection = tf.variable(tf.zeros([1]));
+    this.edgeAggregationW = ownedVariable(tf.zeros([1]));
+    this.triangleAggregationW = ownedVariable(tf.zeros([1]));
+    this.finalProjection = ownedVariable(tf.zeros([1]));
   }
 
   /**
@@ -292,16 +304,16 @@ export class GeometricTransformer {
 
     // Aggregation weights
     const initAgg = tf.initializers.glorotUniform({});
-    this.edgeAggregationW = tf.variable(
+    this.edgeAggregationW = ownedVariable(
       initAgg.apply([this.config.embeddingDim * 2, this.config.embeddingDim]) as tf.Tensor
     );
-    this.triangleAggregationW = tf.variable(
+    this.triangleAggregationW = ownedVariable(
       initAgg.apply([this.config.embeddingDim * 3, this.config.embeddingDim]) as tf.Tensor
     );
 
     // Final projection
     const initFinal = tf.initializers.glorotUniform({});
-    this.finalProjection = tf.variable(
+    this.finalProjection = ownedVariable(
       initFinal.apply([this.config.embeddingDim * 3, this.config.embeddingDim]) as tf.Tensor
     );
 

@@ -91,9 +91,7 @@ export async function POST(request: NextRequest) {
           }>;
         }>(prompt, {
           model: FAST_MODEL,
-          maxTokens: 4096,
           systemPrompt: SYSTEM_PROMPT,
-          temperature: 0.3,
           apiKey,
         });
 

@@ -157,9 +157,9 @@ export default function SettingsPage() {
               onChange={(e) => setLlmModel(e.target.value as typeof llmModel)}
               className="w-full px-4 py-2 bg-gray-900 border border-gray-700 rounded-lg focus:outline-none focus:border-blue-500"
             >
-              <option value="claude-sonnet-4-20250514">Claude Sonnet 4 (Recommended)</option>
-              <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku (Faster)</option>
-              <option value="claude-3-opus-20240229">Claude 3 Opus (Most Capable)</option>
+              <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (Recommended)</option>
+              <option value="claude-haiku-5-5">Claude Haiku 5.5 (Faster)</option>
+              <option value="claude-opus-5-5">Claude Opus 5.5 (Most Capable)</option>
             </select>
           </div>
 

@@ -1,14 +1,15 @@
 // DEMOCRITUS - Test API Key Route
-// Validates an Anthropic API key by making a minimal API call
+// Validates an Anthropic API key with a free, model-independent API call
 
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 
 export async function POST(request: NextRequest) {
   try {
-    const { apiKey } = await request.json();
+    const body = await request.json().catch(() => null);
+    const apiKey: unknown = body?.apiKey;
 
-    if (!apiKey) {
+    if (typeof apiKey !== 'string' || apiKey.trim() === '') {
       return NextResponse.json(
         { error: 'API key is required' },
         { status: 400 }
@@ -17,15 +18,12 @@ export async function POST(request: NextRequest) {
 
     // Create a client with the provided key
     const anthropic = new Anthropic({
-      apiKey,
+      apiKey: apiKey.trim(),
     });
 
-    // Make a minimal API call to test the key
-    await anthropic.messages.create({
-      model: 'claude-3-5-haiku-20241022',
-      max_tokens: 10,
-      messages: [{ role: 'user', content: 'Hi' }],
-    });
+    // Listing models authenticates the key without generating tokens, and does
+    // not break when a given model ID is retired.
+    await anthropic.models.list({ limit: 1 });
 
     return NextResponse.json({ valid: true });
   } catch (error) {
@@ -35,6 +33,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: 'Invalid API key' },
         { status: 401 }
+      );
+    }
+
+    if (error instanceof Anthropic.PermissionDeniedError) {
+      return NextResponse.json(
+        { error: 'This API key does not have permission to use the API' },
+        { status: 403 }
+      );
+    }
+
+    if (error instanceof Anthropic.RateLimitError) {
+      return NextResponse.json(
+        { error: 'Rate limited while validating the key, try again shortly' },
+        { status: 429 }
       );
     }
 

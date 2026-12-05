@@ -80,8 +80,10 @@ export function ProjectSelector() {
         setNewProjectDescription('');
         setNewProjectDomain('');
         setShowNewProject(false);
-        // Automatically select the new project
-        await loadFromProject(data.project.id);
+        // "Create & Save": store the current pipeline in the new project, which
+        // also selects it. Loading the empty project here would wipe the
+        // unsaved pipeline data instead.
+        await saveToProject(data.project.id);
       }
     } catch (error) {
       console.error('Failed to create project:', error);

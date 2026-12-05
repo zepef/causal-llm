@@ -1,6 +1,7 @@
 // DEMOCRITUS - Pipeline Data API
 // Save and load pipeline data (topics, questions, statements, triples) for a project
 
+import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { z } from 'zod';
@@ -30,7 +31,7 @@ const pipelineSchema = z.object({
     source: z.string().optional(),
   })).optional(),
   triples: z.array(z.object({
-    id: z.string(),
+    id: z.string().optional(), // ignored: the server assigns triple IDs
     statementId: z.string().optional(),
     subject: z.string(),
     predicate: z.string(),
@@ -125,11 +126,15 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   }
 }
 
-// Helper to get or create a concept
-async function getOrCreateConcept(
-  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
-  name: string
-) {
+type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+type PipelineData = z.infer<typeof pipelineSchema>;
+
+// Interactive transactions default to a 5 s timeout; a large pipeline needs more
+const TRANSACTION_OPTIONS = { timeout: 60_000, maxWait: 10_000 };
+
+// Helper to get or create a concept. Concepts are a vocabulary shared by all
+// projects; triples, which link them, belong to one project.
+async function getOrCreateConcept(tx: Tx, name: string) {
   const normalizedName = name.toLowerCase().trim();
 
   let concept = await tx.concept.findFirst({
@@ -146,6 +151,119 @@ async function getOrCreateConcept(
   }
 
   return concept;
+}
+
+/**
+ * Insert pipeline data into a project.
+ *
+ * Row IDs are generated here, never taken from the client: primary keys are
+ * global, so reusing client IDs made a pipeline impossible to save into a
+ * second project. Client IDs are only used to wire parents to children.
+ * An ID that already names a row of this project (append mode) reuses it.
+ */
+async function insertPipeline(
+  tx: Tx,
+  projectId: string,
+  data: PipelineData,
+  existing: { topicIds: Set<string>; questionIds: Set<string>; statementIds: Set<string> }
+) {
+  const topicIds = new Map<string, string>();
+  const questionIds = new Map<string, string>();
+  const statementIds = new Map<string, string>();
+  for (const topicId of existing.topicIds) topicIds.set(topicId, topicId);
+  for (const questionId of existing.questionIds) questionIds.set(questionId, questionId);
+  for (const statementId of existing.statementIds) statementIds.set(statementId, statementId);
+
+  // Topics
+  const newTopics = (data.topics ?? []).filter((t) => !topicIds.has(t.id));
+  const topicRows = newTopics.map((t) => {
+    const rowId = randomUUID();
+    topicIds.set(t.id, rowId);
+    return { id: rowId, projectId, name: t.name, description: t.description };
+  });
+  if (topicRows.length > 0) {
+    await tx.topic.createMany({ data: topicRows });
+  }
+
+  // Questions: an unknown topic falls back to the first topic of the project
+  const fallbackTopicId = topicIds.values().next().value ?? null;
+  const questionRows = [];
+  for (const q of data.questions ?? []) {
+    if (questionIds.has(q.id)) continue;
+    const topicId = (q.topicId && topicIds.get(q.topicId)) || fallbackTopicId;
+    if (!topicId) continue;
+    const rowId = randomUUID();
+    questionIds.set(q.id, rowId);
+    questionRows.push({
+      id: rowId,
+      projectId,
+      topicId,
+      text: q.text,
+      type: q.questionType || 'general',
+      variables: '[]', // Default empty variables
+    });
+  }
+  if (questionRows.length > 0) {
+    await tx.question.createMany({ data: questionRows });
+  }
+
+  // Statements: the question link is optional, an unknown question becomes null
+  const statementRows = (data.statements ?? [])
+    .filter((s) => !statementIds.has(s.id))
+    .map((s) => {
+      const rowId = randomUUID();
+      statementIds.set(s.id, rowId);
+      return {
+        id: rowId,
+        projectId,
+        questionId: (s.questionId && questionIds.get(s.questionId)) || null,
+        text: s.text,
+        confidence: s.confidence ?? 1.0,
+        mechanism: s.source, // Map source to mechanism
+      };
+    });
+  if (statementRows.length > 0) {
+    await tx.statement.createMany({ data: statementRows });
+  }
+
+  // Triples: deduplicated within this project only
+  const seen = new Set<string>();
+  for (const t of data.triples ?? []) {
+    const relationType = t.relationType || t.predicate;
+    const sourceConcept = await getOrCreateConcept(tx, t.subject);
+    const targetConcept = await getOrCreateConcept(tx, t.object);
+
+    const key = `${sourceConcept.id}|${targetConcept.id}|${relationType}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const existingTriple = await tx.triple.findFirst({
+      where: {
+        projectId,
+        sourceId: sourceConcept.id,
+        targetId: targetConcept.id,
+        relationType,
+      },
+    });
+    if (existingTriple) continue;
+
+    await tx.triple.create({
+      data: {
+        projectId,
+        sourceId: sourceConcept.id,
+        targetId: targetConcept.id,
+        relationType,
+        confidence: t.confidence ?? 1.0,
+        statementId: (t.statementId && statementIds.get(t.statementId)) || null,
+      },
+    });
+  }
+
+  // Update project timestamp
+  await tx.project.update({
+    where: { id: projectId },
+    data: { updatedAt: new Date() },
+  });
 }
 
 // PUT - Save pipeline data to a project (replaces existing data)
@@ -175,96 +293,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       await tx.question.deleteMany({ where: { projectId: id } });
       await tx.topic.deleteMany({ where: { projectId: id } });
 
-      // Create new topics
-      if (pipelineData.topics && pipelineData.topics.length > 0) {
-        await tx.topic.createMany({
-          data: pipelineData.topics.map((t) => ({
-            id: t.id,
-            projectId: id,
-            name: t.name,
-            description: t.description,
-          })),
-        });
-      }
-
-      // Get topic IDs for questions
-      const topicIds = new Set((pipelineData.topics || []).map((t) => t.id));
-
-      // Create new questions
-      if (pipelineData.questions && pipelineData.questions.length > 0) {
-        for (const q of pipelineData.questions) {
-          // Ensure topicId exists, use first topic if not specified
-          const validTopicId = q.topicId && topicIds.has(q.topicId)
-            ? q.topicId
-            : (pipelineData.topics && pipelineData.topics.length > 0 ? pipelineData.topics[0].id : null);
-
-          if (validTopicId) {
-            await tx.question.create({
-              data: {
-                id: q.id,
-                projectId: id,
-                topicId: validTopicId,
-                text: q.text,
-                type: q.questionType || 'general',
-                variables: '[]', // Default empty variables
-              },
-            });
-          }
-        }
-      }
-
-      // Create new statements
-      if (pipelineData.statements && pipelineData.statements.length > 0) {
-        await tx.statement.createMany({
-          data: pipelineData.statements.map((s) => ({
-            id: s.id,
-            projectId: id,
-            questionId: s.questionId,
-            text: s.text,
-            confidence: s.confidence || 1.0,
-            mechanism: s.source, // Map source to mechanism
-          })),
-        });
-      }
-
-      // Create new triples (need to create concepts first)
-      if (pipelineData.triples && pipelineData.triples.length > 0) {
-        for (const t of pipelineData.triples) {
-          // Get or create source and target concepts
-          const sourceConcept = await getOrCreateConcept(tx, t.subject);
-          const targetConcept = await getOrCreateConcept(tx, t.object);
-
-          // Check if this triple already exists
-          const existing = await tx.triple.findFirst({
-            where: {
-              sourceId: sourceConcept.id,
-              targetId: targetConcept.id,
-              relationType: t.relationType || t.predicate,
-            },
-          });
-
-          if (!existing) {
-            await tx.triple.create({
-              data: {
-                id: t.id,
-                projectId: id,
-                sourceId: sourceConcept.id,
-                targetId: targetConcept.id,
-                relationType: t.relationType || t.predicate,
-                confidence: t.confidence || 1.0,
-                statementId: t.statementId,
-              },
-            });
-          }
-        }
-      }
-
-      // Update project timestamp
-      await tx.project.update({
-        where: { id },
-        data: { updatedAt: new Date() },
+      await insertPipeline(tx, id, pipelineData, {
+        topicIds: new Set(),
+        questionIds: new Set(),
+        statementIds: new Set(),
       });
-    });
+    }, TRANSACTION_OPTIONS);
 
     return NextResponse.json({ success: true });
   } catch (error) {
@@ -305,128 +339,18 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     // Use a transaction to add new pipeline data
     await prisma.$transaction(async (tx) => {
-      // Get existing topic IDs
-      const existingTopics = await tx.topic.findMany({
-        where: { projectId: id },
-        select: { id: true },
-      });
-      const existingTopicIds = new Set(existingTopics.map((t) => t.id));
-
-      // Create new topics (skip duplicates)
-      if (pipelineData.topics && pipelineData.topics.length > 0) {
-        const newTopics = pipelineData.topics.filter((t) => !existingTopicIds.has(t.id));
-        if (newTopics.length > 0) {
-          await tx.topic.createMany({
-            data: newTopics.map((t) => ({
-              id: t.id,
-              projectId: id,
-              name: t.name,
-              description: t.description,
-            })),
-          });
-        }
-      }
-
-      // Update topic set with new topics
-      const allTopicIds = new Set([
-        ...existingTopicIds,
-        ...(pipelineData.topics || []).map((t) => t.id),
+      const [topics, questions, statements] = await Promise.all([
+        tx.topic.findMany({ where: { projectId: id }, select: { id: true } }),
+        tx.question.findMany({ where: { projectId: id }, select: { id: true } }),
+        tx.statement.findMany({ where: { projectId: id }, select: { id: true } }),
       ]);
 
-      // Get existing question IDs
-      const existingQuestions = await tx.question.findMany({
-        where: { projectId: id },
-        select: { id: true },
+      await insertPipeline(tx, id, pipelineData, {
+        topicIds: new Set(topics.map((t) => t.id)),
+        questionIds: new Set(questions.map((q) => q.id)),
+        statementIds: new Set(statements.map((s) => s.id)),
       });
-      const existingQuestionIds = new Set(existingQuestions.map((q) => q.id));
-
-      // Create new questions
-      if (pipelineData.questions && pipelineData.questions.length > 0) {
-        for (const q of pipelineData.questions) {
-          if (existingQuestionIds.has(q.id)) continue;
-
-          const validTopicId = q.topicId && allTopicIds.has(q.topicId)
-            ? q.topicId
-            : (allTopicIds.size > 0 ? Array.from(allTopicIds)[0] : null);
-
-          if (validTopicId) {
-            await tx.question.create({
-              data: {
-                id: q.id,
-                projectId: id,
-                topicId: validTopicId,
-                text: q.text,
-                type: q.questionType || 'general',
-                variables: '[]',
-              },
-            });
-          }
-        }
-      }
-
-      // Get existing statement IDs
-      const existingStatements = await tx.statement.findMany({
-        where: { projectId: id },
-        select: { id: true },
-      });
-      const existingStatementIds = new Set(existingStatements.map((s) => s.id));
-
-      // Create new statements
-      if (pipelineData.statements && pipelineData.statements.length > 0) {
-        const newStatements = pipelineData.statements.filter(
-          (s) => !existingStatementIds.has(s.id)
-        );
-        if (newStatements.length > 0) {
-          await tx.statement.createMany({
-            data: newStatements.map((s) => ({
-              id: s.id,
-              projectId: id,
-              questionId: s.questionId,
-              text: s.text,
-              confidence: s.confidence || 1.0,
-              mechanism: s.source,
-            })),
-          });
-        }
-      }
-
-      // Create new triples
-      if (pipelineData.triples && pipelineData.triples.length > 0) {
-        for (const t of pipelineData.triples) {
-          const sourceConcept = await getOrCreateConcept(tx, t.subject);
-          const targetConcept = await getOrCreateConcept(tx, t.object);
-
-          // Check if this triple already exists
-          const existing = await tx.triple.findFirst({
-            where: {
-              sourceId: sourceConcept.id,
-              targetId: targetConcept.id,
-              relationType: t.relationType || t.predicate,
-            },
-          });
-
-          if (!existing) {
-            await tx.triple.create({
-              data: {
-                id: t.id,
-                projectId: id,
-                sourceId: sourceConcept.id,
-                targetId: targetConcept.id,
-                relationType: t.relationType || t.predicate,
-                confidence: t.confidence || 1.0,
-                statementId: t.statementId,
-              },
-            });
-          }
-        }
-      }
-
-      // Update project timestamp
-      await tx.project.update({
-        where: { id },
-        data: { updatedAt: new Date() },
-      });
-    });
+    }, TRANSACTION_OPTIONS);
 
     return NextResponse.json({ success: true });
   } catch (error) {

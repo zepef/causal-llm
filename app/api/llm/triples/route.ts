@@ -65,7 +65,6 @@ async function handleSingleExtraction(body: unknown) {
   const response = await createJsonMessage<TripleExtractionResponse>(prompt, {
     model: DEFAULT_MODEL,
     systemPrompt: TRIPLE_EXTRACTION_SYSTEM,
-    temperature: 0.3, // Lower temperature for more consistent extraction
     apiKey,
   });
 
@@ -122,8 +121,6 @@ async function handleBatchExtraction(body: unknown) {
   const response = await createJsonMessage<BatchTripleExtractionResponse>(prompt, {
     model: DEFAULT_MODEL,
     systemPrompt: TRIPLE_EXTRACTION_SYSTEM,
-    temperature: 0.3,
-    maxTokens: 8192, // Larger for batch
     apiKey,
   });
 

@@ -17,6 +17,17 @@ function hashCode(str: string): number {
   return hash;
 }
 
+// Labels come from LLM output and imported files: escape them before they are
+// put into the HTML tooltips that react-force-graph renders with innerHTML.
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function deterministicPosition(id: string, seed: number): number {
   const h = hashCode(id + seed.toString());
   return ((h % 1000) / 1000 - 0.5) * 100;
@@ -229,10 +240,14 @@ export function UMAPVisualization({
       ? allNodes.filter(node => filteredNodeIds.has(node.id))
       : allNodes;
 
-    // Apply edge filters
-    const edges = filteredEdgeIds
-      ? allEdges.filter(edge => filteredEdgeIds.has(edge.id))
-      : allEdges;
+    // Apply edge filters, then drop links whose endpoint is not displayed:
+    // the d3 link force throws "node not found" on a dangling link.
+    const visibleNodeIds = new Set(nodes.map(node => node.id));
+    const edges = allEdges.filter(edge =>
+      (!filteredEdgeIds || filteredEdgeIds.has(edge.id)) &&
+      visibleNodeIds.has(edge.source) &&
+      visibleNodeIds.has(edge.target)
+    );
 
     const graphNodes: GraphNode[] = nodes.map((node) => {
       const projection = umap3dProjections.get(node.id);
@@ -350,16 +365,24 @@ export function UMAPVisualization({
 
   // Custom node label
   const nodeLabel = useCallback((node: GraphNode) => {
+    let domainLine = '';
+    if (node.domain) {
+      // Only palette colours reach the style attribute, never the raw domain
+      const domainColor = Object.hasOwn(DOMAIN_COLORS, node.domain)
+        ? DOMAIN_COLORS[node.domain]
+        : '#888';
+      domainLine = `<br/><span style="color: ${domainColor}">${escapeHtml(node.domain)}</span>`;
+    }
     return `<div style="background: rgba(0,0,0,0.8); padding: 4px 8px; border-radius: 4px; color: white; font-size: 12px;">
-      <strong>${node.label || node.id}</strong>
-      ${node.domain ? `<br/><span style="color: ${DOMAIN_COLORS[node.domain] || '#888'}">${node.domain}</span>` : ''}
+      <strong>${escapeHtml(node.label || node.id)}</strong>
+      ${domainLine}
     </div>`;
   }, []);
 
   // Link label
   const linkLabel = useCallback((link: GraphLink) => {
     return `<div style="background: rgba(0,0,0,0.8); padding: 2px 6px; border-radius: 4px; color: white; font-size: 10px;">
-      ${link.relationType || 'related'}
+      ${escapeHtml(link.relationType || 'related')}
     </div>`;
   }, []);
 

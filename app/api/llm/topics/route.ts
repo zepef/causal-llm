@@ -40,7 +40,6 @@ export async function POST(request: NextRequest) {
     const response = await createJsonMessage<TopicExpansionResponse>(prompt, {
       model: DEFAULT_MODEL,
       systemPrompt: TOPIC_EXPANSION_SYSTEM,
-      temperature: 0.7,
       apiKey,
     });
 

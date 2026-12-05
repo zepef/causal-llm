@@ -143,15 +143,23 @@ export class CausalGraph {
     const edge = this.edges.get(id);
     if (!edge) return;
 
-    // Update adjacency lists
-    this.adjacencyList.get(edge.source)?.delete(edge.target);
-    this.reverseAdjacencyList.get(edge.target)?.delete(edge.source);
-
     // Update edge index
     this.edgeIndex.get(edge.source)?.delete(id);
     this.edgeIndex.get(edge.target)?.delete(id);
 
     this.edges.delete(id);
+
+    // Adjacency is per node pair while edges are per (pair, relation): several
+    // edges can link source -> target ("causes" and "increases"). Only drop the
+    // adjacency entry once no remaining edge links the pair in this direction.
+    const stillLinked = [...(this.edgeIndex.get(edge.source) ?? [])].some((edgeId) => {
+      const other = this.edges.get(edgeId);
+      return other?.source === edge.source && other.target === edge.target;
+    });
+    if (!stillLinked) {
+      this.adjacencyList.get(edge.source)?.delete(edge.target);
+      this.reverseAdjacencyList.get(edge.target)?.delete(edge.source);
+    }
   }
 
   getAllEdges(): CausalEdge[] {
@@ -978,6 +986,16 @@ export class CausalGraph {
     this.adjacencyList.clear();
     this.reverseAdjacencyList.clear();
     this.edgeIndex.clear();
+  }
+
+  /**
+   * Return a new reference that shares this graph's storage, in O(1).
+   * State stores call it after a mutation so that subscribers and memos keyed
+   * on the graph reference see the change (Immer cannot track class
+   * instances). The previous reference stays usable and sees the same data.
+   */
+  withNewIdentity(): CausalGraph {
+    return Object.assign(Object.create(CausalGraph.prototype), this) as CausalGraph;
   }
 
   /**

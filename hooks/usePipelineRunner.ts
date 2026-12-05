@@ -1,7 +1,7 @@
 // DEMOCRITUS - Pipeline Runner Hook
 // Orchestrates the full LLM pipeline execution
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import type { TopicNode, CausalQuestion, CausalStatement, CausalTriple, RelationType } from '@/types/graph';
@@ -40,11 +40,28 @@ export function usePipelineRunner() {
   const questionsPerTopic = useSettingsStore((s) => s.questionsPerTopic);
   const statementsPerQuestion = useSettingsStore((s) => s.statementsPerQuestion);
 
+  // Controller of the run in progress: Stop aborts it, and it also prevents a
+  // second run from starting on top of one that is still going.
+  const abortRef = useRef<AbortController | null>(null);
+
   const runFullPipeline = useCallback(async (rootTopic: string, projectId?: string) => {
     if (!rootTopic.trim()) {
       setState(s => ({ ...s, error: 'Please enter a root topic' }));
       return false;
     }
+    if (abortRef.current) {
+      return false;
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const { signal } = controller;
+    // Called before each LLM request so a stop takes effect between requests
+    const throwIfStopped = () => {
+      if (signal.aborted) {
+        throw new DOMException('Pipeline stopped', 'AbortError');
+      }
+    };
 
     setState({
       isRunning: true,
@@ -87,12 +104,14 @@ export function usePipelineRunner() {
       // BFS expansion
       const queue: TopicNode[] = [rootNode];
       while (queue.length > 0) {
+        throwIfStopped();
         const current = queue.shift()!;
         if (current.depth >= maxTopicDepth) continue;
 
         try {
           const response = await fetch('/api/llm/topics', {
             method: 'POST',
+            signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               topic: current.name,
@@ -138,6 +157,7 @@ export function usePipelineRunner() {
             }));
           }
         } catch (err) {
+          if (signal.aborted) throw err;
           console.error('Topic expansion error:', err);
         }
       }
@@ -158,10 +178,12 @@ export function usePipelineRunner() {
         : allTopics.filter(t => t.children.length === 0).slice(0, 10);
 
       for (let i = 0; i < targetTopics.length; i++) {
+        throwIfStopped();
         const topic = targetTopics[i];
         try {
           const response = await fetch('/api/llm/questions', {
             method: 'POST',
+            signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               topic: topic.name,
@@ -197,6 +219,7 @@ export function usePipelineRunner() {
             }));
           }
         } catch (err) {
+          if (signal.aborted) throw err;
           console.error('Question generation error:', err);
         }
       }
@@ -214,10 +237,12 @@ export function usePipelineRunner() {
       const targetQuestions = allQuestions.slice(0, 20); // Limit for performance
 
       for (let i = 0; i < targetQuestions.length; i++) {
+        throwIfStopped();
         const question = targetQuestions[i];
         try {
           const response = await fetch('/api/llm/statements', {
             method: 'POST',
+            signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               question: question.text,
@@ -257,6 +282,7 @@ export function usePipelineRunner() {
             }));
           }
         } catch (err) {
+          if (signal.aborted) throw err;
           console.error('Statement generation error:', err);
         }
       }
@@ -274,10 +300,12 @@ export function usePipelineRunner() {
       const targetStatements = allStatements.slice(0, 30); // Limit for performance
 
       for (let i = 0; i < targetStatements.length; i++) {
+        throwIfStopped();
         const statement = targetStatements[i];
         try {
           const response = await fetch('/api/llm/triples', {
             method: 'POST',
+            signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               statement: statement.text,
@@ -311,6 +339,7 @@ export function usePipelineRunner() {
             }));
           }
         } catch (err) {
+          if (signal.aborted) throw err;
           console.error('Triple extraction error:', err);
         }
       }
@@ -332,6 +361,15 @@ export function usePipelineRunner() {
 
       return true;
     } catch (err) {
+      if (signal.aborted) {
+        // Results of the stages finished before the stop stay in the store
+        setState(s => ({
+          ...s,
+          isRunning: false,
+          progress: s.progress ? { ...s.progress, message: 'Pipeline stopped' } : null,
+        }));
+        return false;
+      }
       const errorMessage = err instanceof Error ? err.message : 'Pipeline failed';
       setState(s => ({
         ...s,
@@ -339,6 +377,10 @@ export function usePipelineRunner() {
         error: errorMessage,
       }));
       return false;
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
     }
   }, [
     anthropicApiKey,
@@ -355,10 +397,12 @@ export function usePipelineRunner() {
   ]);
 
   const stopPipeline = useCallback(() => {
+    // Aborts the request in flight and stops the loops; the run itself then
+    // reports "Pipeline stopped" once it has unwound.
+    abortRef.current?.abort();
     setState(s => ({
       ...s,
-      isRunning: false,
-      progress: s.progress ? { ...s.progress, message: 'Pipeline stopped' } : null,
+      progress: s.progress ? { ...s.progress, message: 'Stopping pipeline...' } : null,
     }));
   }, []);
 

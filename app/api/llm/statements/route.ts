@@ -31,7 +31,6 @@ export async function POST(request: NextRequest) {
     const response = await createJsonMessage<StatementGenerationResponse>(prompt, {
       model: DEFAULT_MODEL,
       systemPrompt: STATEMENT_GENERATION_SYSTEM,
-      temperature: 0.7,
       apiKey,
     });
 

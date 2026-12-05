@@ -4,12 +4,15 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
+export const LLM_MODELS = ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'] as const;
+export type LlmModel = (typeof LLM_MODELS)[number];
+
 interface SettingsState {
   // API Configuration
   anthropicApiKey: string;
 
   // LLM Settings
-  llmModel: 'claude-sonnet-4-20250514' | 'claude-3-5-haiku-20241022' | 'claude-3-opus-20240229';
+  llmModel: LlmModel;
   maxTokens: number;
   temperature: number;
 
@@ -39,7 +42,7 @@ interface SettingsState {
 
 const defaultSettings = {
   anthropicApiKey: '',
-  llmModel: 'claude-sonnet-4-20250514' as const,
+  llmModel: 'claude-sonnet-5-5' as LlmModel,
   maxTokens: 4096,
   temperature: 0.7,
   maxTopicDepth: 3,
@@ -69,6 +72,15 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'democritus-settings',
+      version: 1,
+      // v0 stored model IDs that have since been retired: reset them
+      migrate: (persisted) => {
+        const state = (persisted ?? {}) as Partial<SettingsState>;
+        if (!LLM_MODELS.includes(state.llmModel as LlmModel)) {
+          state.llmModel = defaultSettings.llmModel;
+        }
+        return state as SettingsState;
+      },
     }
   )
 );

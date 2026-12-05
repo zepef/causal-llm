@@ -48,29 +48,36 @@ async function checkRateLimit(): Promise<void> {
 /**
  * Default model configuration
  */
-export const DEFAULT_MODEL = 'claude-sonnet-4-20250514';
-export const FAST_MODEL = 'claude-haiku-4-20250514';
+// Current-generation models. Claude 5.x models reject non-default sampling
+// parameters (temperature/top_p/top_k), so none are sent. They also think
+// adaptively by default, and thinking counts toward max_tokens.
+export const DEFAULT_MODEL = 'claude-sonnet-5-5';
+export const FAST_MODEL = 'claude-haiku-5-5';
+
+// Leaves room for adaptive thinking plus the JSON answer while staying under
+// the SDK's non-streaming HTTP timeout.
+const DEFAULT_MAX_TOKENS = 16000;
+
+export interface MessageOptions {
+  model?: string;
+  maxTokens?: number;
+  systemPrompt?: string;
+  apiKey?: string;
+}
 
 /**
  * Create a message with Claude
  */
 export async function createMessage(
   prompt: string,
-  options: {
-    model?: string;
-    maxTokens?: number;
-    systemPrompt?: string;
-    temperature?: number;
-    apiKey?: string;
-  } = {}
+  options: MessageOptions = {}
 ): Promise<string> {
   await checkRateLimit();
 
   const {
     model = DEFAULT_MODEL,
-    maxTokens = 4096,
+    maxTokens = DEFAULT_MAX_TOKENS,
     systemPrompt,
-    temperature = 0.7,
     apiKey,
   } = options;
 
@@ -80,7 +87,6 @@ export async function createMessage(
   const response = await client.messages.create({
     model,
     max_tokens: maxTokens,
-    temperature,
     system: systemPrompt,
     messages: [
       {
@@ -90,7 +96,19 @@ export async function createMessage(
     ],
   });
 
-  // Extract text content from response
+  // Check why generation stopped before reading the content: a truncated or
+  // declined answer would otherwise surface later as a confusing JSON error.
+  const stopReason: string | null = response.stop_reason;
+  if (stopReason === 'refusal') {
+    throw new Error('The model declined to answer this request');
+  }
+  if (stopReason === 'max_tokens') {
+    throw new Error(
+      `Response truncated at max_tokens (${maxTokens}); increase maxTokens or reduce the request size`
+    );
+  }
+
+  // A response can begin with thinking blocks: read the answer by type
   const textContent = response.content.find((block) => block.type === 'text');
   if (!textContent || textContent.type !== 'text') {
     throw new Error('No text content in response');
@@ -104,26 +122,22 @@ export async function createMessage(
  */
 export async function* createStreamingMessage(
   prompt: string,
-  options: {
-    model?: string;
-    maxTokens?: number;
-    systemPrompt?: string;
-    temperature?: number;
-  } = {}
+  options: MessageOptions = {}
 ): AsyncGenerator<string, void, unknown> {
   await checkRateLimit();
 
   const {
     model = DEFAULT_MODEL,
-    maxTokens = 4096,
+    maxTokens = DEFAULT_MAX_TOKENS,
     systemPrompt,
-    temperature = 0.7,
+    apiKey,
   } = options;
 
-  const stream = await anthropic.messages.stream({
+  const client = apiKey ? createAnthropicClient(apiKey) : anthropic;
+
+  const stream = client.messages.stream({
     model,
     max_tokens: maxTokens,
-    temperature,
     system: systemPrompt,
     messages: [
       {
@@ -163,13 +177,7 @@ export function parseJsonResponse<T>(response: string): T {
  */
 export async function createJsonMessage<T>(
   prompt: string,
-  options: {
-    model?: string;
-    maxTokens?: number;
-    systemPrompt?: string;
-    temperature?: number;
-    apiKey?: string;
-  } = {}
+  options: MessageOptions = {}
 ): Promise<T> {
   const response = await createMessage(prompt, options);
   return parseJsonResponse<T>(response);

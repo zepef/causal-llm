@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
 import { useEmbeddingStore } from '@/stores/embeddingStore';
+import { sanitizeGraphData } from '@/lib/graph/sanitize';
 import type { SerializedGraph, CausalNode, CausalEdge, RelationType, NodeType } from '@/types/graph';
 
 type ImportMode = 'replace' | 'merge';
@@ -27,7 +28,15 @@ export function GraphImport() {
   const setEmbeddings = useEmbeddingStore((state) => state.setEmbeddings);
   const setUMAP3D = useEmbeddingStore((state) => state.setUMAP3D);
 
-  const handleImport = useCallback((nodes: CausalNode[], edges: CausalEdge[]) => {
+  const handleImport = useCallback((rawNodes: CausalNode[], rawEdges: CausalEdge[]) => {
+    // Validate before touching the stores: the parsers pass through duplicate
+    // ids, dangling edges and non-string fields, which made loadGraph throw
+    // halfway through and left a wiped, half-loaded graph.
+    const { nodes, edges, skippedNodes, skippedEdges } = sanitizeGraphData(rawNodes, rawEdges);
+    if (nodes.length === 0) {
+      throw new Error('No valid nodes found in the imported file');
+    }
+
     if (importMode === 'replace') {
       loadGraph({ nodes, edges });
     } else {
@@ -64,7 +73,10 @@ export function GraphImport() {
       setUMAP3D(projections);
     }
 
-    setSuccess(`Imported ${nodes.length} nodes and ${edges.length} edges`);
+    const skipped = skippedNodes + skippedEdges > 0
+      ? ` (skipped ${skippedNodes} invalid nodes, ${skippedEdges} invalid edges)`
+      : '';
+    setSuccess(`Imported ${nodes.length} nodes and ${edges.length} edges${skipped}`);
     setTimeout(() => setSuccess(null), 3000);
   }, [importMode, loadGraph, mergeGraph, setEmbeddings, setUMAP3D]);
 

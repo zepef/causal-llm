@@ -139,7 +139,7 @@ model Triple {
 
   createdAt    DateTime   @default(now())
 
-  @@unique([sourceId, targetId, relationType]) // Prevent duplicate edges
+  @@unique([projectId, sourceId, targetId, relationType]) // No duplicate edge within a project
   @@index([sourceId])
   @@index([targetId])
   @@index([relationType])
