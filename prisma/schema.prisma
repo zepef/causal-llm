@@ -7,45 +7,48 @@ generator client {
 
 datasource db {
   provider = "sqlite"
-  url      = "file:./dev.db"
+  url      = env("DATABASE_URL") // e.g. "file:./dev.db" (relative to this file)
 }
 
 // Project container for causal models
 model Project {
-  id          String      @id @default(cuid())
+  id          String   @id @default(cuid())
   name        String
   description String?
-  domain      String?     // Primary domain (archaeology, biology, economics, etc.)
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
+  domain      String? // Primary domain (archaeology, biology, economics, etc.)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   topics      Topic[]
   questions   Question[]
   statements  Statement[]
   triples     Triple[]
+  concepts    Concept[]
   embeddings  Embedding[]
   toposSlices ToposSlice[]
 }
 
 // Hierarchical topic tree (BFS expansion)
 model Topic {
-  id              String    @id @default(cuid())
+  id              String  @id @default(cuid())
+  clientId        String // ID used by the frontend store, unique within a project
   name            String
   description     String?
-  causalRelevance String?   // How this topic relates causally to parent
-  depth           Int       @default(0)
+  causalRelevance String? // How this topic relates causally to parent
+  depth           Int     @default(0)
 
-  parentId        String?
-  parent          Topic?    @relation("TopicHierarchy", fields: [parentId], references: [id])
-  children        Topic[]   @relation("TopicHierarchy")
+  parentId String?
+  parent   Topic?  @relation("TopicHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children Topic[] @relation("TopicHierarchy")
 
-  projectId       String
-  project         Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  questions       Question[]
+  questions Question[]
 
-  createdAt       DateTime  @default(now())
+  createdAt DateTime @default(now())
 
+  @@unique([projectId, clientId])
   @@index([projectId])
   @@index([parentId])
   @@index([depth])
@@ -53,63 +56,72 @@ model Topic {
 
 // Causal questions generated from topics
 model Question {
-  id         String      @id @default(cuid())
-  text       String
-  type       String      // cause, effect, mechanism, condition
-  variables  String      // JSON-encoded array of variables involved in the question
+  id        String @id @default(cuid())
+  clientId  String // ID used by the frontend store, unique within a project
+  text      String
+  type      String // cause, effect, mechanism, condition
+  variables String // JSON-encoded array of variables involved in the question
 
-  topicId    String
-  topic      Topic       @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  topicId String?
+  topic   Topic?  @relation(fields: [topicId], references: [id], onDelete: SetNull)
 
-  projectId  String
-  project    Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   statements Statement[]
 
-  createdAt  DateTime    @default(now())
+  createdAt DateTime @default(now())
 
+  @@unique([projectId, clientId])
   @@index([topicId])
   @@index([projectId])
 }
 
 // Causal statements (natural language claims)
 model Statement {
-  id          String    @id @default(cuid())
-  text        String
-  cause       String?   // Extracted cause phrase
-  effect      String?   // Extracted effect phrase
-  mechanism   String?   // Underlying mechanism
-  confidence  Float     @default(1.0)
+  id         String  @id @default(cuid())
+  clientId   String // ID used by the frontend store, unique within a project
+  text       String
+  cause      String? // Extracted cause phrase
+  effect     String? // Extracted effect phrase
+  mechanism  String? // Underlying mechanism
+  confidence Float   @default(1.0)
 
-  questionId  String?
-  question    Question? @relation(fields: [questionId], references: [id])
+  questionId String?
+  question   Question? @relation(fields: [questionId], references: [id], onDelete: SetNull)
 
-  projectId   String
-  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  triples     Triple[]
+  triples Triple[]
 
-  createdAt   DateTime  @default(now())
+  createdAt DateTime @default(now())
 
+  @@unique([projectId, clientId])
   @@index([projectId])
   @@index([questionId])
 }
 
-// Unique causal concepts (nodes in the graph)
+// Causal concepts (nodes in the graph), unique per project by normalized name
 model Concept {
-  id          String   @id @default(cuid())
-  name        String   @unique
-  normalizedName String // Lowercase, trimmed for matching
-  description String?
-  domain      String?  // Domain this concept belongs to
+  id             String  @id @default(cuid())
+  name           String // Label as first seen
+  normalizedName String // Lowercase, trimmed, whitespace-collapsed for matching
+  description    String?
+  domain         String? // Domain this concept belongs to
 
   sourceEdges Triple[] @relation("SourceConcept")
   targetEdges Triple[] @relation("TargetConcept")
 
-  embedding   Embedding?
+  embedding Embedding?
 
-  createdAt   DateTime @default(now())
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
+  createdAt DateTime @default(now())
+
+  @@unique([projectId, normalizedName])
+  @@index([projectId])
   @@index([name])
   @@index([normalizedName])
   @@index([domain])
@@ -117,29 +129,29 @@ model Concept {
 
 // Relational triples (edges in the causal graph)
 model Triple {
-  id           String     @id @default(cuid())
+  id String @id @default(cuid())
 
-  sourceId     String
-  source       Concept    @relation("SourceConcept", fields: [sourceId], references: [id])
+  sourceId String
+  source   Concept @relation("SourceConcept", fields: [sourceId], references: [id], onDelete: Cascade)
 
-  targetId     String
-  target       Concept    @relation("TargetConcept", fields: [targetId], references: [id])
+  targetId String
+  target   Concept @relation("TargetConcept", fields: [targetId], references: [id], onDelete: Cascade)
 
-  relationType String     // causes, enables, prevents, increases, decreases, etc.
-  confidence   Float      @default(1.0)
-  weight       Float      @default(1.0)
+  relationType String // causes, enables, prevents, increases, decreases, etc.
+  confidence   Float  @default(1.0)
+  weight       Float  @default(1.0)
 
-  statementId  String?
-  statement    Statement? @relation(fields: [statementId], references: [id])
+  statementId String?
+  statement   Statement? @relation(fields: [statementId], references: [id], onDelete: SetNull)
 
-  projectId    String
-  project      Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  metadata     Json?      // Additional metadata
+  metadata Json? // Additional metadata
 
-  createdAt    DateTime   @default(now())
+  createdAt DateTime @default(now())
 
-  @@unique([sourceId, targetId, relationType]) // Prevent duplicate edges
+  @@unique([projectId, sourceId, targetId, relationType]) // No duplicate edges within a project
   @@index([sourceId])
   @@index([targetId])
   @@index([relationType])
@@ -148,25 +160,25 @@ model Triple {
 
 // Embeddings for concepts and triples
 model Embedding {
-  id         String   @id @default(cuid())
+  id String @id @default(cuid())
 
-  conceptId  String?  @unique
-  concept    Concept? @relation(fields: [conceptId], references: [id], onDelete: Cascade)
+  conceptId String?  @unique
+  concept   Concept? @relation(fields: [conceptId], references: [id], onDelete: Cascade)
 
-  vector     String   // JSON-encoded high-dimensional embedding array
-  dimension  Int      // Embedding dimension
+  vector    String // JSON-encoded high-dimensional embedding array
+  dimension Int // Embedding dimension
 
-  umap2d     String?  // JSON-encoded 2D UMAP projection [x, y]
-  umap3d     String?  // JSON-encoded 3D UMAP projection [x, y, z]
+  umap2d String? // JSON-encoded 2D UMAP projection [x, y]
+  umap3d String? // JSON-encoded 3D UMAP projection [x, y, z]
 
   // Geometric Transformer refined embeddings
-  gtRefined  String?  // JSON-encoded refined embedding
+  gtRefined String? // JSON-encoded refined embedding
 
-  projectId  String
-  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([projectId])
   @@index([conceptId])
@@ -174,21 +186,21 @@ model Embedding {
 
 // Topos slices for domain organization
 model ToposSlice {
-  id          String   @id @default(cuid())
-  domain      String   // Domain name
+  id          String  @id @default(cuid())
+  domain      String // Domain name
   description String?
 
-  conceptIds  String   // JSON-encoded array of concept IDs in this slice
+  conceptIds String // JSON-encoded array of concept IDs in this slice
 
   // Morphisms to other slices stored as JSON
   // Format: { targetSliceId: { objectMap: {...}, morphismMap: {...} } }
-  morphisms   String?  // JSON-encoded morphisms
+  morphisms String? // JSON-encoded morphisms
 
-  projectId   String
-  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([domain])
   @@index([projectId])

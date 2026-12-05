@@ -77,6 +77,7 @@ export interface CausalTriple {
   relation: RelationType;
   target: string;      // Target concept name
   confidence?: number;
+  statementId?: string; // Provenance: statement the triple was extracted from
 }
 
 /**
@@ -149,7 +150,7 @@ export interface CausalQuestion {
   text: string;
   type: 'cause' | 'effect' | 'mechanism' | 'condition';
   variables: string[];
-  topicId: string;
+  topicId?: string;   // undefined when the source topic is unknown
 }
 
 /**

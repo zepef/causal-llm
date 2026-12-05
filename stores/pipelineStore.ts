@@ -3,7 +3,8 @@
 
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
-import type { TopicNode, CausalQuestion, CausalStatement, CausalTriple, RelationType } from '@/types/graph';
+import type { TopicNode, CausalQuestion, CausalStatement, CausalTriple } from '@/types/graph';
+import { fromPipelinePayload, pipelinePayloadSchema, toPipelinePayload } from '@/lib/pipeline/contract';
 
 type PipelineStage =
   | 'idle'
@@ -201,38 +202,12 @@ export const usePipelineStore = create<PipelineState>()(
         const response = await fetch(`/api/projects/${projectId}/pipeline`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            topics: state.topics.map((t) => ({
-              id: t.id,
-              name: t.name,
-              description: t.description,
-            })),
-            questions: state.questions.map((q) => ({
-              id: q.id,
-              topicId: q.topicId,
-              text: q.text,
-              questionType: q.type,
-            })),
-            statements: state.statements.map((s) => ({
-              id: s.id,
-              questionId: s.questionId,
-              text: s.text,
-              confidence: s.confidence,
-              source: s.mechanism,
-            })),
-            triples: state.triples.map((t) => ({
-              id: `${t.source}-${t.relation}-${t.target}`,
-              subject: t.source,
-              predicate: t.relation,
-              object: t.target,
-              relationType: t.relation,
-              confidence: t.confidence,
-            })),
-          }),
+          body: JSON.stringify(toPipelinePayload(state)),
         });
 
         if (!response.ok) {
-          throw new Error('Failed to save pipeline');
+          const body = await response.json().catch(() => null);
+          throw new Error(body?.error ?? `Failed to save pipeline (HTTP ${response.status})`);
         }
 
         set((state) => {
@@ -268,37 +243,15 @@ export const usePipelineStore = create<PipelineState>()(
         }
 
         const data = await response.json();
-        const { pipeline } = data;
+        const pipeline = fromPipelinePayload(pipelinePayloadSchema.parse(data.pipeline));
 
         set((state) => {
           state.isLoading = false;
           state.projectId = projectId;
-          state.topics = pipeline.topics.map((t: { id: string; name: string; description?: string }) => ({
-            id: t.id,
-            name: t.name,
-            description: t.description,
-          }));
-          state.questions = pipeline.questions.map((q: { id: string; topicId: string; text: string; questionType?: string }) => ({
-            id: q.id,
-            topicId: q.topicId,
-            text: q.text,
-            type: (q.questionType || 'cause') as 'cause' | 'effect' | 'mechanism' | 'condition',
-            variables: [] as string[],
-          }));
-          state.statements = pipeline.statements.map((s: { id: string; questionId?: string; text: string; confidence?: number; source?: string }) => ({
-            id: s.id,
-            questionId: s.questionId,
-            text: s.text,
-            confidence: s.confidence || 1.0,
-            mechanism: s.source,
-            triples: [] as CausalTriple[],
-          }));
-          state.triples = pipeline.triples.map((t: { subject: string; predicate: string; object: string; relationType?: string; confidence?: number }) => ({
-            source: t.subject,
-            relation: (t.relationType || t.predicate) as RelationType,
-            target: t.object,
-            confidence: t.confidence,
-          }));
+          state.topics = pipeline.topics;
+          state.questions = pipeline.questions;
+          state.statements = pipeline.statements;
+          state.triples = pipeline.triples;
           state.stage = pipeline.triples.length > 0 ? 'complete' : 'idle';
         });
 

@@ -2,6 +2,7 @@
 // Configured for causal knowledge extraction
 
 import Anthropic from '@anthropic-ai/sdk';
+import { DEFAULT_MAX_TOKENS, DEFAULT_MODEL } from './models';
 
 // Create an Anthropic client with optional API key
 // Falls back to ANTHROPIC_API_KEY environment variable if not provided
@@ -45,32 +46,31 @@ async function checkRateLimit(): Promise<void> {
   RATE_LIMIT.requestQueue.push(now);
 }
 
-/**
- * Default model configuration
- */
-export const DEFAULT_MODEL = 'claude-sonnet-4-20250514';
-export const FAST_MODEL = 'claude-haiku-4-20250514';
+export { DEFAULT_MODEL, FAST_MODEL } from './models';
+
+export interface CreateMessageOptions {
+  model?: string;
+  maxTokens?: number;
+  systemPrompt?: string;
+  apiKey?: string;
+}
 
 /**
- * Create a message with Claude
+ * Create a message with Claude.
+ *
+ * No sampling parameters (temperature/top_p) are sent: current Claude models
+ * reject them. Output variability is steered by the prompts instead.
  */
 export async function createMessage(
   prompt: string,
-  options: {
-    model?: string;
-    maxTokens?: number;
-    systemPrompt?: string;
-    temperature?: number;
-    apiKey?: string;
-  } = {}
+  options: CreateMessageOptions = {}
 ): Promise<string> {
   await checkRateLimit();
 
   const {
     model = DEFAULT_MODEL,
-    maxTokens = 4096,
+    maxTokens = DEFAULT_MAX_TOKENS,
     systemPrompt,
-    temperature = 0.7,
     apiKey,
   } = options;
 
@@ -80,7 +80,6 @@ export async function createMessage(
   const response = await client.messages.create({
     model,
     max_tokens: maxTokens,
-    temperature,
     system: systemPrompt,
     messages: [
       {
@@ -89,6 +88,15 @@ export async function createMessage(
       },
     ],
   });
+
+  if (response.stop_reason === 'refusal') {
+    throw new Error(`Model ${model} declined the request (stop_reason: refusal)`);
+  }
+  if (response.stop_reason === 'max_tokens') {
+    throw new Error(
+      `Response truncated at max_tokens=${maxTokens}; raise "Max Tokens" in Settings`
+    );
+  }
 
   // Extract text content from response
   const textContent = response.content.find((block) => block.type === 'text');
@@ -97,50 +105,6 @@ export async function createMessage(
   }
 
   return textContent.text;
-}
-
-/**
- * Create a streaming message with Claude
- */
-export async function* createStreamingMessage(
-  prompt: string,
-  options: {
-    model?: string;
-    maxTokens?: number;
-    systemPrompt?: string;
-    temperature?: number;
-  } = {}
-): AsyncGenerator<string, void, unknown> {
-  await checkRateLimit();
-
-  const {
-    model = DEFAULT_MODEL,
-    maxTokens = 4096,
-    systemPrompt,
-    temperature = 0.7,
-  } = options;
-
-  const stream = await anthropic.messages.stream({
-    model,
-    max_tokens: maxTokens,
-    temperature,
-    system: systemPrompt,
-    messages: [
-      {
-        role: 'user',
-        content: prompt,
-      },
-    ],
-  });
-
-  for await (const event of stream) {
-    if (
-      event.type === 'content_block_delta' &&
-      event.delta.type === 'text_delta'
-    ) {
-      yield event.delta.text;
-    }
-  }
 }
 
 /**
@@ -163,13 +127,7 @@ export function parseJsonResponse<T>(response: string): T {
  */
 export async function createJsonMessage<T>(
   prompt: string,
-  options: {
-    model?: string;
-    maxTokens?: number;
-    systemPrompt?: string;
-    temperature?: number;
-    apiKey?: string;
-  } = {}
+  options: CreateMessageOptions = {}
 ): Promise<T> {
   const response = await createMessage(prompt, options);
   return parseJsonResponse<T>(response);

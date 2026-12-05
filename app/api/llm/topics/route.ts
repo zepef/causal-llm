@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createJsonMessage, DEFAULT_MODEL } from '@/lib/llm/anthropic';
+import { llmRequestOptionsShape } from '@/lib/llm/models';
 import {
   topicExpansionPrompt,
   TOPIC_EXPANSION_SYSTEM,
@@ -17,13 +18,13 @@ const requestSchema = z.object({
   maxDepth: z.number().int().min(1).max(10).default(5),
   context: z.string().optional(),
   projectId: z.string().optional(),
-  apiKey: z.string().optional(),
+  ...llmRequestOptionsShape,
 });
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { topic, depth, maxDepth, context, apiKey } = requestSchema.parse(body);
+    const { topic, depth, maxDepth, context, apiKey, model, maxTokens } = requestSchema.parse(body);
 
     // Don't expand if at max depth
     if (depth >= maxDepth) {
@@ -38,10 +39,10 @@ export async function POST(request: NextRequest) {
 
     // Call Claude API with optional API key
     const response = await createJsonMessage<TopicExpansionResponse>(prompt, {
-      model: DEFAULT_MODEL,
+      model: model ?? DEFAULT_MODEL,
       systemPrompt: TOPIC_EXPANSION_SYSTEM,
-      temperature: 0.7,
       apiKey,
+      maxTokens,
     });
 
     // Add IDs and depth to subtopics

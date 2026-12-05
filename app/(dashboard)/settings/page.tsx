@@ -6,6 +6,7 @@
 import { useState, useEffect } from 'react';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { ExportImport } from '@/components/ui/ExportImport';
+import { LLM_MODELS, MIN_MAX_TOKENS, MAX_MAX_TOKENS, type LlmModelId } from '@/lib/llm/models';
 
 export default function SettingsPage() {
   const [mounted, setMounted] = useState(false);
@@ -17,7 +18,6 @@ export default function SettingsPage() {
     anthropicApiKey,
     llmModel,
     maxTokens,
-    temperature,
     maxTopicDepth,
     questionsPerTopic,
     statementsPerQuestion,
@@ -27,7 +27,6 @@ export default function SettingsPage() {
     setAnthropicApiKey,
     setLlmModel,
     setMaxTokens,
-    setTemperature,
     setMaxTopicDepth,
     setQuestionsPerTopic,
     setStatementsPerQuestion,
@@ -154,12 +153,12 @@ export default function SettingsPage() {
             </label>
             <select
               value={llmModel}
-              onChange={(e) => setLlmModel(e.target.value as typeof llmModel)}
+              onChange={(e) => setLlmModel(e.target.value as LlmModelId)}
               className="w-full px-4 py-2 bg-gray-900 border border-gray-700 rounded-lg focus:outline-none focus:border-blue-500"
             >
-              <option value="claude-sonnet-4-20250514">Claude Sonnet 4 (Recommended)</option>
-              <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku (Faster)</option>
-              <option value="claude-3-opus-20240229">Claude 3 Opus (Most Capable)</option>
+              {LLM_MODELS.map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
             </select>
           </div>
 
@@ -169,30 +168,15 @@ export default function SettingsPage() {
             </label>
             <input
               type="range"
-              min="1024"
-              max="8192"
-              step="1024"
+              min={MIN_MAX_TOKENS}
+              max={MAX_MAX_TOKENS}
+              step="2000"
               value={maxTokens}
               onChange={(e) => setMaxTokens(parseInt(e.target.value))}
               className="w-full"
             />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-300 mb-2">
-              Temperature: {temperature.toFixed(1)}
-            </label>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.1"
-              value={temperature}
-              onChange={(e) => setTemperature(parseFloat(e.target.value))}
-              className="w-full"
-            />
             <p className="text-xs text-gray-500 mt-1">
-              Lower = more focused, Higher = more creative
+              Includes the model&apos;s thinking tokens; too low truncates answers
             </p>
           </div>
         </div>

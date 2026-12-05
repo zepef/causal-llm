@@ -2,7 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useSettingsStore, getLlmRequestOptions } from '@/stores/settingsStore';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalQuestion, TopicNode } from '@/types/graph';
@@ -53,7 +53,7 @@ export default function QuestionsPage() {
         topic: topicName,
         topicId,
         existingQuestions: questions.map(q => q.text),
-        apiKey: anthropicApiKey || undefined,
+        ...getLlmRequestOptions(),
       }),
     });
 
@@ -75,7 +75,7 @@ export default function QuestionsPage() {
       variables: q.variables,
       topicId,
     }));
-  }, [questions, anthropicApiKey]);
+  }, [questions]);
 
   // Handle manual topic submission
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -163,7 +163,7 @@ export default function QuestionsPage() {
             topic: topic.name,
             topicId: topic.id,
             existingQuestions: questions.map(q => q.text),
-            apiKey: anthropicApiKey || undefined,
+            ...getLlmRequestOptions(),
           }),
         });
 

@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createJsonMessage, DEFAULT_MODEL } from '@/lib/llm/anthropic';
+import { llmRequestOptionsShape } from '@/lib/llm/models';
 import {
   tripleExtractionPrompt,
   TRIPLE_EXTRACTION_SYSTEM,
@@ -18,14 +19,14 @@ const singleRequestSchema = z.object({
   statement: z.string().min(1, 'Statement is required'),
   statementId: z.string().optional(),
   projectId: z.string().optional(),
-  apiKey: z.string().optional(),
+  ...llmRequestOptionsShape,
 });
 
 // Request validation schema for batch extraction
 const batchRequestSchema = z.object({
   statements: z.array(z.string().min(1)).min(1, 'At least one statement is required'),
   projectId: z.string().optional(),
-  apiKey: z.string().optional(),
+  ...llmRequestOptionsShape,
 });
 
 export async function POST(request: NextRequest) {
@@ -34,9 +35,9 @@ export async function POST(request: NextRequest) {
 
     // Check if batch or single request
     if (Array.isArray(body.statements)) {
-      return handleBatchExtraction(body);
+      return await handleBatchExtraction(body);
     } else {
-      return handleSingleExtraction(body);
+      return await handleSingleExtraction(body);
     }
   } catch (error) {
     console.error('Triple extraction error:', error);
@@ -56,17 +57,17 @@ export async function POST(request: NextRequest) {
 }
 
 async function handleSingleExtraction(body: unknown) {
-  const { statement, statementId, apiKey } = singleRequestSchema.parse(body);
+  const { statement, statementId, apiKey, model, maxTokens } = singleRequestSchema.parse(body);
 
   // Generate the prompt
   const prompt = tripleExtractionPrompt(statement);
 
   // Call Claude API with optional API key
   const response = await createJsonMessage<TripleExtractionResponse>(prompt, {
-    model: DEFAULT_MODEL,
+    model: model ?? DEFAULT_MODEL,
     systemPrompt: TRIPLE_EXTRACTION_SYSTEM,
-    temperature: 0.3, // Lower temperature for more consistent extraction
     apiKey,
+    maxTokens,
   });
 
   // Process triples: normalize concept names and generate IDs
@@ -113,18 +114,17 @@ async function handleSingleExtraction(body: unknown) {
 }
 
 async function handleBatchExtraction(body: unknown) {
-  const { statements, apiKey } = batchRequestSchema.parse(body);
+  const { statements, apiKey, model, maxTokens } = batchRequestSchema.parse(body);
 
   // Generate the batch prompt
   const prompt = batchTripleExtractionPrompt(statements);
 
   // Call Claude API with optional API key
   const response = await createJsonMessage<BatchTripleExtractionResponse>(prompt, {
-    model: DEFAULT_MODEL,
+    model: model ?? DEFAULT_MODEL,
     systemPrompt: TRIPLE_EXTRACTION_SYSTEM,
-    temperature: 0.3,
-    maxTokens: 8192, // Larger for batch
     apiKey,
+    maxTokens,
   });
 
   // Process all results
@@ -144,6 +144,7 @@ async function handleBatchExtraction(body: unknown) {
 
   for (const result of response.results) {
     const statement = statements[result.statementIndex];
+    if (statement === undefined) continue; // model returned an out-of-range index
 
     for (const triple of result.triples) {
       const normalizedSource = normalizeConceptName(triple.source);
