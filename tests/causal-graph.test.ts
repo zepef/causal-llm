@@ -333,6 +333,23 @@ describe('bounded and reproducible algorithms', () => {
     expect(g.searchCausalPaths('S', 'T', 2)).toEqual({ paths: [['S', 'T']], truncated: false });
   });
 
+  it('reports truncation only when more paths exist than the limit', () => {
+    // S -> m0..m4 -> T: exactly five paths
+    const g = new CausalGraph();
+    g.addNode(node('S')); g.addNode(node('T'));
+    for (let i = 0; i < 5; i++) {
+      g.addNode(node(`m${i}`));
+      g.addEdge({ id: `a${i}`, source: 'S', target: `m${i}`, relationType: 'causes' });
+      g.addEdge({ id: `b${i}`, source: `m${i}`, target: 'T', relationType: 'causes' });
+    }
+    const exact = g.searchCausalPaths('S', 'T', 10, { maxPaths: 5 });
+    expect(exact.paths).toHaveLength(5);
+    expect(exact.truncated).toBe(false);
+    const cut = g.searchCausalPaths('S', 'T', 10, { maxPaths: 4 });
+    expect(cut.paths).toHaveLength(4);
+    expect(cut.truncated).toBe(true);
+  });
+
   it('detectCommunities gives the same result on every run', () => {
     const g = new CausalGraph();
     const ids = Array.from({ length: 30 }, (_, i) => `v${i}`);

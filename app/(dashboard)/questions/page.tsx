@@ -7,6 +7,7 @@ import { generateQuestions } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
 import { usePipelineRunnerStore } from '@/stores/pipelineRunnerStore';
+import { PipelineRunningNote, PIPELINE_RUNNING_NOTE_ID } from '@/components/ui/PipelineRunningNote';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalQuestion, TopicNode } from '@/types/graph';
 
@@ -241,11 +242,12 @@ export default function QuestionsPage() {
                 <button
                   onClick={handleGenerateForAll}
                   disabled={isBatchRunning || isPipelineRunning || !canCallLlm}
-                  title={isPipelineRunning ? 'Disabled while the pipeline is running' : undefined}
+                  aria-describedby={isPipelineRunning ? PIPELINE_RUNNING_NOTE_ID : undefined}
                   className="w-full mb-3 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
                 >
                   {isBatchRunning ? 'Processing...' : 'Generate All'}
                 </button>
+                {isPipelineRunning && <PipelineRunningNote className="-mt-2 mb-3" />}
 
                 {/* Batch Progress */}
                 {(isBatchRunning || batchProgress.total > 0) && (

@@ -7,6 +7,7 @@ import { errorMessage } from '@/lib/llm/client';
 import { normalizeConceptName } from '@/lib/graph/CausalGraph';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
 import { usePipelineRunnerStore } from '@/stores/pipelineRunnerStore';
+import { PipelineRunningNote, PIPELINE_RUNNING_NOTE_ID } from '@/components/ui/PipelineRunningNote';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalStatement, RelationType } from '@/types/graph';
 
@@ -310,13 +311,14 @@ export default function TriplesPage() {
                   </button>
                   <button
                     onClick={handleGenerateForAll}
-                    title={isPipelineRunning ? 'Disabled while the pipeline is running' : undefined}
+                    aria-describedby={isPipelineRunning ? PIPELINE_RUNNING_NOTE_ID : undefined}
                     disabled={isBatchRunning || isPipelineRunning || pipelineStatements.every((s) => triples.some((t) => t.statementId === s.id))}
                     className="text-xs px-2 py-1 bg-purple-600/30 text-purple-400 rounded hover:bg-purple-600/50 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isBatchRunning ? 'Processing...' : 'Generate All'}
                   </button>
                 </div>
+                {isPipelineRunning && <PipelineRunningNote className="mb-2" />}
 
                 <div className="max-h-64 overflow-y-auto space-y-1">
                   {pipelineStatements.map(statement => {

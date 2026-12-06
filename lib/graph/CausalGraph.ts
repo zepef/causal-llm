@@ -405,10 +405,13 @@ export class CausalGraph {
 
     const paths: string[][] = [];
     let steps = 0;
+    // One path past the limit tells a result cut short from one with exactly
+    // maxPaths paths
+    const wanted = maxPaths + 1;
 
     // Collect the simple paths of exactly `length` edges
     const dfs = (current: string, path: string[], onPath: Set<string>, length: number) => {
-      if (paths.length >= maxPaths || ++steps > maxSteps) return;
+      if (paths.length >= wanted || ++steps > maxSteps) return;
       const used = path.length - 1;
       if (current === toId) {
         if (used === length) paths.push([...path]);
@@ -427,11 +430,11 @@ export class CausalGraph {
     };
 
     for (let length = shortest; length <= maxEdges; length++) {
-      if (paths.length >= maxPaths || steps > maxSteps) break;
+      if (paths.length >= wanted || steps > maxSteps) break;
       dfs(fromId, [fromId], new Set<string>([fromId]), length);
     }
 
-    return { paths, truncated: paths.length >= maxPaths || steps > maxSteps };
+    return { paths: paths.slice(0, maxPaths), truncated: paths.length > maxPaths || steps > maxSteps };
   }
 
   /** Ancestors with no allowed incoming edge. */
