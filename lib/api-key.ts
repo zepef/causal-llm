@@ -33,8 +33,10 @@ export function isSameOriginRequest(request: NextRequest): boolean {
   if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') return false;
   const origin = request.headers.get('origin');
   if (!origin) return true;
-  // Behind a reverse proxy the public host is in X-Forwarded-Host
-  const hosts = [request.headers.get('host'), request.headers.get('x-forwarded-host'), request.nextUrl.host];
+  // Behind a reverse proxy the public host is in X-Forwarded-Host; behind
+  // several, the header lists one host per proxy and the first is the client's
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0].trim();
+  const hosts = [request.headers.get('host'), forwardedHost, request.nextUrl.host];
   try {
     const originHost = new URL(origin).host;
     return hosts.some((h) => h === originHost);

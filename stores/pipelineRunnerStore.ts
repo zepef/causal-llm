@@ -78,18 +78,19 @@ export const usePipelineRunnerStore = create<PipelineRunnerState & PipelineRunne
     set({
       isRunning: true,
       currentStage: 'topics',
-      progress: { current: 1, total: 4, message: 'Starting pipeline...' },
+      progress: { current: 1, total: STAGES.length, message: 'Starting pipeline...' },
       error: null,
       errors: [],
     });
     pipeline.resetPipeline();
-    const runProjectId = projectId || `auto-${Date.now()}`;
-    pipeline.startPipeline(runProjectId, rootTopic);
+    pipeline.startPipeline(projectId || `auto-${Date.now()}`, rootTopic);
 
     // The pipeline data can change under the run now that other pages stay
     // usable (a project loaded, the pipeline reset or imported): stop rather
-    // than mix this run's results into someone else's data.
-    const stillOurs = () => usePipelineStore.getState().projectId === runProjectId;
+    // than mix this run's results into someone else's data. Saving the run
+    // into a project changes its projectId but not its data, so it goes on.
+    const runGeneration = usePipelineStore.getState().dataGeneration;
+    const stillOurs = () => usePipelineStore.getState().dataGeneration === runGeneration;
 
     let lastStage: PipelineStage | null = null;
     const onProgress = ({ stage, done, total, failed }: PipelineProgress) => {

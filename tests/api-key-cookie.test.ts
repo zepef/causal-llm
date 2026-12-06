@@ -84,6 +84,14 @@ describe('API key cookie route', () => {
       'Sec-Fetch-Site': 'same-origin',
     }));
     expect(res.status).toBe(200);
+
+    // Behind several proxies X-Forwarded-Host lists one host per proxy
+    listMock.mockResolvedValueOnce({ data: [] });
+    res = await POST(request('POST', { apiKey: 'sk-ant-secret-1234' }, undefined, {
+      Origin: 'https://app.example',
+      'X-Forwarded-Host': 'app.example, proxy.internal',
+    }));
+    expect(res.status).toBe(200);
   });
 
   it('counts the server key only where it may be spent for the caller', async () => {

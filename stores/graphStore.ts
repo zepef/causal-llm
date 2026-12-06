@@ -31,6 +31,9 @@ import { CausalGraph } from '@/lib/graph/CausalGraph';
 // Enable Immer MapSet plugin
 enableMapSet();
 
+// Most paths a causal path query lists; past it the result is marked truncated
+const MAX_QUERY_PATHS = 200;
+
 interface GraphState {
   // Core graph instance
   graph: CausalGraph;
@@ -392,7 +395,7 @@ export const useGraphStore = create<GraphState>()(
       set((state) => {
         // Shortest first; the shortest path is always the first entry.
         // truncated: the search stopped at its path or step budget.
-        const { paths, truncated } = state.graph.searchCausalPaths(fromId, toId, 10, { ...options, maxPaths: 200 });
+        const { paths, truncated } = state.graph.searchCausalPaths(fromId, toId, 10, { ...options, maxPaths: MAX_QUERY_PATHS });
         const explanations = paths.map((p) => state.graph.explainPath(p, options));
 
         const nodeIds = new Set(paths.flat());

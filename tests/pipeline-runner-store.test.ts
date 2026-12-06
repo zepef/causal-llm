@@ -46,6 +46,24 @@ describe('pipeline runner store', () => {
     expect(usePipelineRunnerStore.getState()).toMatchObject({ isRunning: false, currentStage: 'complete' });
   });
 
+  it('goes on when the running pipeline is saved into a project', async () => {
+    const run = controllableRun();
+    const done = usePipelineRunnerStore.getState().runFullPipeline('Climate');
+    await Promise.resolve();
+
+    // Saving gives the pipeline the project's id but keeps its data
+    usePipelineStore.setState({ projectId: 'project-1' });
+    run.callbacks().onStageComplete?.('topics', [
+      { id: 't1', name: 'x', depth: 0, children: [], expanded: false },
+    ]);
+    expect(run.signal().aborted).toBe(false);
+    expect(usePipelineStore.getState().topics).toHaveLength(1);
+
+    run.release();
+    expect(await done).toBe(true);
+    expect(usePipelineRunnerStore.getState().currentStage).toBe('complete');
+  });
+
   it('stops instead of mixing results into pipeline data replaced during the run', async () => {
     const run = controllableRun();
     const done = usePipelineRunnerStore.getState().runFullPipeline('Climate');
