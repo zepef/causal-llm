@@ -1,5 +1,26 @@
 # DEMOCRITUS - Large Causal Models from LLMs
 
+## Présentation
+
+**DEMOCRITUS** est une application Next.js qui met en œuvre le cadre du même nom pour extraire des connaissances causales d'un grand modèle de langage (Claude) et construire un « grand modèle causal », c'est-à-dire un graphe orienté où les nœuds sont des concepts et les arêtes des relations de cause à effet.
+
+**Fonctionnalités.** À partir d'un sujet racine, un pipeline en quatre étapes déploie un arbre de sous-sujets par parcours en largeur, pose des questions causales sur chacun, y répond par des affirmations, puis en extrait des triplets (sujet, relation, objet) qui forment le graphe. Chaque étape a sa page dédiée pour être relancée ou affinée, et le pipeline complet peut aussi tourner d'un bloc depuis le tableau de bord. Ce run continue pendant la navigation, reste visible depuis l'en-tête et peut être arrêté à tout moment.
+
+Le graphe obtenu s'explore de plusieurs façons :
+- en 3D, avec coloration par communautés, détection des cycles et filtres par type de relation ;
+- par la recherche des chemins causaux les plus courts entre deux concepts ;
+- par la variété relationnelle, où des plongements sémantiques produits par Claude puis affinés par un Transformer géométrique (TensorFlow.js, qui traite arêtes et triangles du complexe simplicial) sont projetés en 3D par UMAP ;
+- par les tranches de topos, des sous-graphes causaux par domaine.
+
+Le travail s'enregistre dans des projets (Prisma et SQLite) et s'exporte ou s'importe en JSON ou en CSV.
+
+**Objectifs de conception.**
+- **Robustesse face au modèle :** les réponses de Claude sont validées par des schémas zod tolérants, qui écartent les éléments mal formés plutôt que d'échouer.
+- **Sécurité de la clé API :** elle est conservée dans un cookie httpOnly, hors de portée des scripts de la page, et protégée contre les requêtes d'autres sites.
+- **Intégrité des données :** un run ne mélange jamais ses résultats à des données remplacées en cours de route, et un projet enregistré pendant un run reçoit le run complet à la fin.
+- **Analyses bornées et reproductibles :** recherche de chemins plafonnée, détection de communautés déterministe, poids du Transformer initialisés par une graine.
+- **Clarté pour l'utilisateur :** erreurs explicites, résultats tronqués signalés, actions concurrentes désactivées pendant un run.
+
 A Next.js implementation of the DEMOCRITUS framework for extracting causal knowledge from Large Language Models and building Large Causal Models (LCMs).
 
 ## Overview
