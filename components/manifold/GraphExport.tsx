@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
 import { useEmbeddingStore } from '@/stores/embeddingStore';
-import type { SerializedGraph, CausalNode, CausalEdge } from '@/types/graph';
+import type { SerializedGraph, CausalNode } from '@/types/graph';
 
 export function GraphExport() {
   const [isExporting, setIsExporting] = useState(false);

@@ -18,6 +18,13 @@ interface Project {
   };
 }
 
+async function requestProjects(): Promise<Project[]> {
+  const res = await fetch('/api/projects');
+  if (!res.ok) throw new Error('Failed to fetch projects');
+  const data = await res.json();
+  return data.projects;
+}
+
 interface ProjectManagerProps {
   compact?: boolean;
 }
@@ -44,25 +51,36 @@ export function ProjectManager({ compact = false }: ProjectManagerProps) {
   const hasPipelineData = topics.length > 0 || triples.length > 0;
 
   // Fetch projects
-  const fetchProjects = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      const res = await fetch('/api/projects');
-      if (!res.ok) throw new Error('Failed to fetch projects');
-      const data = await res.json();
-      setProjects(data.projects);
-      setError(null);
-    } catch (err) {
-      setError('Failed to load projects');
-      console.error(err);
-    } finally {
-      setIsLoading(false);
-    }
+  const applyProjects = useCallback((request: Promise<Project[]>, isCurrent: () => boolean = () => true) => {
+    request
+      .then((list) => {
+        if (!isCurrent()) return;
+        setProjects(list);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!isCurrent()) return;
+        setError('Failed to load projects');
+        console.error(err);
+      })
+      .finally(() => {
+        if (isCurrent()) setIsLoading(false);
+      });
   }, []);
 
+  const fetchProjects = useCallback(() => {
+    setIsLoading(true);
+    applyProjects(requestProjects());
+  }, [applyProjects]);
+
+  // First load: isLoading starts true, state is only set once the request ends
   useEffect(() => {
-    fetchProjects();
-  }, [fetchProjects]);
+    let current = true;
+    applyProjects(requestProjects(), () => current);
+    return () => {
+      current = false;
+    };
+  }, [applyProjects]);
 
   // Create project
   const handleCreateProject = async () => {

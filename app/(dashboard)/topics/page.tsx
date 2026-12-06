@@ -11,7 +11,6 @@ export default function TopicsPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [expandingId, setExpandingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [_totalExpanded, setTotalExpanded] = useState(0);
 
   // Pipeline store
   const addTopics = usePipelineStore((state) => state.addTopics);
@@ -35,7 +34,6 @@ export default function TopicsPage() {
 
     setIsLoading(true);
     setError(null);
-    setTotalExpanded(0);
 
     try {
       const rootId = `root-${Date.now()}`;
@@ -54,7 +52,6 @@ export default function TopicsPage() {
       };
 
       setTopics([rootNode]);
-      setTotalExpanded(children.length + 1);
 
       // Add to pipeline store
       addTopics([rootNode, ...children]);
@@ -92,8 +89,6 @@ export default function TopicsPage() {
         children,
         expanded: true,
       })));
-
-      setTotalExpanded(prev => prev + children.length);
 
       // Add to pipeline store
       addTopics(children);

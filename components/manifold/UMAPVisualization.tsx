@@ -153,17 +153,18 @@ export function UMAPVisualization({
   const colorBy = useEmbeddingStore((state) => state.colorBy);
 
   // Build community lookup map
+  const communities = analytics?.communities;
   const communityMap = useMemo(() => {
     const map = new Map<string, number>();
-    if (analytics?.communities) {
-      analytics.communities.forEach((community, index) => {
+    if (communities) {
+      communities.forEach((community, index) => {
         for (const nodeId of community.nodes) {
           map.set(nodeId, index);
         }
       });
     }
     return map;
-  }, [analytics?.communities]);
+  }, [communities]);
 
   // Handle container resize
   useEffect(() => {

@@ -43,23 +43,29 @@ export function ProjectSelector() {
 
   const hasData = topics.length > 0 || questions.length > 0 || statements.length > 0 || triples.length > 0;
 
-  const fetchProjects = useCallback(async () => {
-    try {
-      const response = await fetch('/api/projects');
-      if (response.ok) {
+  const applyProjects = useCallback((isCurrent: () => boolean = () => true) => {
+    fetch('/api/projects')
+      .then(async (response) => {
+        if (!response.ok || !isCurrent()) return;
         const data = await response.json();
-        setProjects(data.projects);
-      }
-    } catch (error) {
-      console.error('Failed to fetch projects:', error);
-    } finally {
-      setIsLoadingProjects(false);
-    }
+        if (isCurrent()) setProjects(data.projects);
+      })
+      .catch((error) => console.error('Failed to fetch projects:', error))
+      .finally(() => {
+        if (isCurrent()) setIsLoadingProjects(false);
+      });
   }, []);
 
+  const fetchProjects = useCallback(() => applyProjects(), [applyProjects]);
+
+  // State is only set once the request ends, and not after unmount
   useEffect(() => {
-    fetchProjects();
-  }, [fetchProjects]);
+    let current = true;
+    applyProjects(() => current);
+    return () => {
+      current = false;
+    };
+  }, [applyProjects]);
 
   const handleCreateProject = async () => {
     if (!newProjectName.trim()) return;

@@ -4,9 +4,7 @@
 // Filter graph elements by domain, relation type, and confidence
 
 import { useState, useMemo, useCallback } from 'react';
-import { usePipelineStore } from '@/stores/pipelineStore';
 import { useGraphStore } from '@/stores/graphStore';
-import type { RelationType } from '@/types/graph';
 
 interface FilterState {
   domains: Set<string>;
@@ -54,9 +52,6 @@ export function VisualizationFilters({ onFiltersChange }: VisualizationFiltersPr
   const filteredEdgeIds = useGraphStore((state) => state.filteredEdgeIds);
   const setFilteredNodeIds = useGraphStore((state) => state.setFilteredNodeIds);
   const setFilteredEdgeIds = useGraphStore((state) => state.setFilteredEdgeIds);
-
-  // Pipeline data
-  const triples = usePipelineStore((state) => state.triples);
 
   // Extract unique domains and relations
   const { domains, relations } = useMemo(() => {
