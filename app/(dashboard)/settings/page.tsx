@@ -3,7 +3,7 @@
 // DEMOCRITUS - Settings Page
 // Configure API keys, LLM parameters, and visualization options
 
-import { useState, useEffect } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useServerKeyStatus } from '@/hooks/useServerKeyStatus';
 import { useSettingsStore, MIN_CONCURRENCY, MAX_CONCURRENCY, type ApiKeyStatus } from '@/stores/settingsStore';
 import { ExportImport } from '@/components/ui/ExportImport';
@@ -33,8 +33,13 @@ function statusColor(status: KeyActionStatus): string {
   return 'text-gray-400';
 }
 
+// Nothing to subscribe to: the snapshot only differs between server and client
+const subscribeToNothing = () => () => {};
+
 export default function SettingsPage() {
-  const [mounted, setMounted] = useState(false);
+  // False while rendering on the server and hydrating, true afterwards: the
+  // persisted settings are only known in the browser, so the form waits for it
+  const mounted = useSyncExternalStore(subscribeToNothing, () => true, () => false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [newApiKey, setNewApiKey] = useState('');
   const [keyStatus, setKeyStatus] = useState<KeyActionStatus>('idle');
@@ -68,10 +73,6 @@ export default function SettingsPage() {
   } = useSettingsStore();
 
   const serverKey = useServerKeyStatus();
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const run = async (busyMessage: string, action: () => Promise<string>) => {
     setKeyStatus('busy');
