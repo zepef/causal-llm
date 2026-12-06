@@ -972,8 +972,6 @@ export class CausalGraph {
     let modularity = 0;
 
     for (const community of communities) {
-      const nodeSet = new Set(community.nodes);
-
       for (const nodeI of community.nodes) {
         for (const nodeJ of community.nodes) {
           // Actual edge
