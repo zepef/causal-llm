@@ -59,6 +59,33 @@ function warnBeforeUnload(event: BeforeUnloadEvent) {
   event.preventDefault();
 }
 
+/** Resolves once no project save is in flight. */
+function saveSettled(): Promise<void> {
+  if (!usePipelineStore.getState().isSaving) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = usePipelineStore.subscribe((s) => {
+      if (!s.isSaving) {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+}
+
+/**
+ * When the run was saved into a project while it went on, that save holds
+ * only the stages finished at the time: save again so the project gets the
+ * whole run. Returns null when the pipeline belongs to no project.
+ */
+async function saveRunToProject(autoProjectId: string | null): Promise<boolean | null> {
+  // A save started before the end holds partial data: let it land first, so
+  // that it cannot overwrite the complete one
+  await saveSettled();
+  const { projectId, saveToProject } = usePipelineStore.getState();
+  if (!projectId || projectId === autoProjectId) return null;
+  return saveToProject(projectId);
+}
+
 export const usePipelineRunnerStore = create<PipelineRunnerState & PipelineRunnerActions>()((set) => ({
   ...idleState,
 
@@ -83,7 +110,11 @@ export const usePipelineRunnerStore = create<PipelineRunnerState & PipelineRunne
       errors: [],
     });
     pipeline.resetPipeline();
-    pipeline.startPipeline(projectId || `auto-${Date.now()}`, rootTopic);
+    // Without a project the run gets a placeholder id; a real one comes when
+    // the run is saved into a project
+    const runProjectId = projectId || `auto-${Date.now()}`;
+    const autoProjectId = projectId ? null : runProjectId;
+    pipeline.startPipeline(runProjectId, rootTopic);
 
     // The pipeline data can change under the run now that other pages stay
     // usable (a project loaded, the pipeline reset or imported): stop rather
@@ -150,6 +181,12 @@ export const usePipelineRunnerStore = create<PipelineRunnerState & PipelineRunne
       if (replaced) message = 'Pipeline stopped: the pipeline data was replaced during the run';
       else if (outcome === 'stopped') message = `Pipeline stopped, kept ${counts}${failures}`;
 
+      if (!replaced) {
+        const saved = await saveRunToProject(autoProjectId);
+        if (saved === true) message += ', saved to the project';
+        else if (saved === false) message += ', but saving it to the project failed';
+      }
+
       set((s) => ({
         isRunning: false,
         currentStage: outcome,
@@ -163,7 +200,10 @@ export const usePipelineRunnerStore = create<PipelineRunnerState & PipelineRunne
       }));
       return outcome === 'complete';
     } catch (err) {
-      if (stillOurs()) usePipelineStore.getState().pausePipeline();
+      if (stillOurs()) {
+        usePipelineStore.getState().pausePipeline();
+        await saveRunToProject(autoProjectId);
+      }
       set({
         isRunning: false,
         error: err instanceof Error ? err.message : 'Pipeline failed',
