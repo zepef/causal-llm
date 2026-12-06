@@ -11,5 +11,7 @@ export default function setup() {
   execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], {
     env: { ...process.env, DATABASE_URL: 'file:./test.db' },
     stdio: 'pipe',
+    // npx is a .cmd script on Windows, which only runs through a shell
+    shell: process.platform === 'win32',
   });
 }

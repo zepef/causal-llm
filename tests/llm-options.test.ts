@@ -11,19 +11,16 @@ import {
 import { migrateSettings } from '@/stores/settingsStore';
 
 const createMock = vi.hoisted(() => vi.fn());
-vi.mock('@anthropic-ai/sdk', () => {
-  class Anthropic {
-    messages = { create: createMock };
-    static AuthenticationError = class extends Error {};
-  }
-  return { default: Anthropic };
-});
+vi.mock('@anthropic-ai/sdk', async () =>
+  (await import('./setup/anthropic-sdk-mock')).createSdkMock(createMock)
+);
 
 function post(path: string, body: unknown) {
   return new NextRequest(`http://localhost${path}`, {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json' },
+    // The user's key travels in its httpOnly cookie, never in the body
+    headers: { 'Content-Type': 'application/json', Cookie: 'democritus_api_key=sk-test' },
   });
 }
 
@@ -49,8 +46,8 @@ describe('model catalogue', () => {
   });
 });
 
-describe('settings migration (persisted v0 -> v1)', () => {
-  it('replaces retired models, drops temperature and lifts too-small budgets', () => {
+describe('settings migration (persisted v0 -> v3)', () => {
+  it('replaces retired models, drops temperature and the stored key, and lifts too-small budgets', () => {
     const migrated = migrateSettings({
       anthropicApiKey: 'sk-test',
       llmModel: 'claude-sonnet-4-20250514',
@@ -58,10 +55,11 @@ describe('settings migration (persisted v0 -> v1)', () => {
       temperature: 0.7,
       maxTopicDepth: 4,
     });
+    // The key leaves the persisted settings (it moves to the httpOnly cookie)
     expect(migrated).toEqual({
-      anthropicApiKey: 'sk-test',
       llmModel: DEFAULT_MODEL,
       maxTokens: DEFAULT_MAX_TOKENS,
+      llmConcurrency: 3,
       maxTopicDepth: 4,
     });
   });
@@ -70,6 +68,7 @@ describe('settings migration (persisted v0 -> v1)', () => {
     expect(migrateSettings({ llmModel: 'claude-haiku-5-5', maxTokens: 8000 }, 1)).toEqual({
       llmModel: 'claude-haiku-5-5',
       maxTokens: 8000,
+      llmConcurrency: 3,
     });
     expect(migrateSettings({ maxTokens: 999_999 }, 1).maxTokens).toBe(32000);
   });
@@ -116,6 +115,7 @@ describe('LLM routes forward the selected model and budget', () => {
     createMock.mockResolvedValueOnce({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"quest' }] });
     let res = await POST(post('/api/llm/questions', { topic: 'Climate' }));
     expect(res.status).toBe(500);
+    expect((await res.clone().json()).code).toBe('bad_model_output');
     expect((await res.json()).details).toMatch(/max_tokens/);
 
     createMock.mockResolvedValueOnce({ stop_reason: 'refusal', content: [] });
@@ -123,12 +123,12 @@ describe('LLM routes forward the selected model and budget', () => {
     expect((await res.json()).details).toMatch(/refusal/);
   });
 
-  it('tests API keys against a current model', async () => {
-    createMock.mockResolvedValueOnce(textResponse('hi'));
+  it('tests the saved key with a model listing, without generating tokens', async () => {
+    createMock.mockClear();
     const { POST } = await import('@/app/api/settings/test-api-key/route');
 
-    const res = await POST(post('/api/settings/test-api-key', { apiKey: 'sk-test' }));
+    const res = await POST(post('/api/settings/test-api-key', {}));
     expect(res.status).toBe(200);
-    expect(createMock.mock.calls.at(-1)![0].model).toBe(FAST_MODEL);
+    expect(createMock).not.toHaveBeenCalled();
   });
 });

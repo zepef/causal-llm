@@ -38,6 +38,12 @@ interface PipelineState {
   // Project context
   projectId: string | null;
   rootTopic: string | null;
+  /**
+   * Goes up each time the data is replaced (start, reset, load or import, which
+   * resets first), not when it is saved: a running pipeline uses it to tell
+   * whether the data it writes into is still its own.
+   */
+  dataGeneration: number;
 
   // Accumulated data
   topics: TopicNode[];
@@ -88,6 +94,7 @@ export const usePipelineStore = create<PipelineState>()(
     error: null,
     projectId: null,
     rootTopic: null,
+    dataGeneration: 0,
     topics: [],
     questions: [],
     statements: [],
@@ -109,6 +116,7 @@ export const usePipelineStore = create<PipelineState>()(
       set((state) => {
         state.projectId = projectId;
         state.rootTopic = rootTopic;
+        state.dataGeneration += 1;
         state.stage = 'topics';
         state.isRunning = true;
         state.error = null;
@@ -122,6 +130,7 @@ export const usePipelineStore = create<PipelineState>()(
       set((state) => {
         state.stage = stage;
         state.progress = null;
+        if (stage === 'complete') state.isRunning = false;
       }),
 
     setProgress: (progress) =>
@@ -158,6 +167,7 @@ export const usePipelineStore = create<PipelineState>()(
         state.error = null;
         state.projectId = null;
         state.rootTopic = null;
+        state.dataGeneration += 1;
         state.topics = [];
         state.questions = [];
         state.statements = [];
@@ -248,6 +258,7 @@ export const usePipelineStore = create<PipelineState>()(
         set((state) => {
           state.isLoading = false;
           state.projectId = projectId;
+          state.dataGeneration += 1;
           state.topics = pipeline.topics;
           state.questions = pipeline.questions;
           state.statements = pipeline.statements;

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useHasApiKey } from '@/stores/settingsStore';
 import { usePipelineRunner } from '@/hooks/usePipelineRunner';
 import { ProjectManager } from '@/components/ui/ProjectManager';
 
@@ -67,6 +67,7 @@ const stageLabels: Record<string, string> = {
   statements: 'Creating Statements',
   triples: 'Extracting Triples',
   complete: 'Complete',
+  stopped: 'Stopped',
 };
 
 export default function DashboardPage() {
@@ -79,7 +80,8 @@ export default function DashboardPage() {
   const triples = usePipelineStore((s) => s.triples);
 
   // Settings
-  const anthropicApiKey = useSettingsStore((s) => s.anthropicApiKey);
+  // A saved key or a usable server key; unknown status lets the server answer
+  const hasUsableKey = useHasApiKey();
 
   // Pipeline runner
   const {
@@ -87,6 +89,7 @@ export default function DashboardPage() {
     currentStage,
     progress,
     error,
+    errors,
     runFullPipeline,
     stopPipeline,
     clearState,
@@ -135,7 +138,7 @@ export default function DashboardPage() {
           <h2 className="text-xl font-semibold">Auto-Run Pipeline</h2>
         </div>
 
-        {!anthropicApiKey && (
+        {!hasUsableKey && (
           <div className="mb-4 p-3 bg-yellow-900/30 border border-yellow-800 rounded-lg text-yellow-400 text-sm">
             <span className="font-medium">API Key Required:</span> Please configure your Anthropic API key in{' '}
             <Link href="/settings" className="underline hover:text-yellow-300">Settings</Link> before running the pipeline.
@@ -164,7 +167,7 @@ export default function DashboardPage() {
           ) : (
             <button
               onClick={handleRunPipeline}
-              disabled={!rootTopic.trim() || !anthropicApiKey}
+              disabled={!rootTopic.trim() || !hasUsableKey}
               className="px-6 py-3 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-700 disabled:cursor-not-allowed text-white rounded-lg font-medium transition-colors"
             >
               Run Full Pipeline
@@ -209,10 +212,28 @@ export default function DashboardPage() {
           </div>
         )}
 
+        {/* Failed requests (the run went on without them) */}
+        {errors.length > 0 && (
+          <div className="mt-4 p-3 bg-yellow-900/20 border border-yellow-800 rounded-lg text-sm">
+            <p className="text-yellow-400 mb-1">{errors.length} request(s) failed and were skipped:</p>
+            <ul className="max-h-32 overflow-y-auto space-y-0.5">
+              {errors.slice(0, 20).map((e, i) => (
+                <li key={i} className="text-xs text-yellow-200/80 truncate" title={e.message}>
+                  <span className="text-yellow-500">{e.stage}</span> · {e.item}: {e.message}
+                </li>
+              ))}
+            </ul>
+            {errors.length > 20 && <p className="text-xs text-yellow-500 mt-1">...and {errors.length - 20} more</p>}
+          </div>
+        )}
+
         {/* Success Display */}
         {currentStage === 'complete' && !error && (
           <div className="mt-4 p-3 bg-green-900/30 border border-green-800 rounded-lg text-green-400 text-sm">
-            Pipeline completed successfully! View your results in the{' '}
+            {errors.length > 0
+              ? `Pipeline completed, ${errors.length} request(s) skipped (see above).`
+              : 'Pipeline completed successfully!'}{' '}
+            View your results in the{' '}
             <Link href="/manifold" className="underline hover:text-green-300">Manifold</Link> visualization.
           </div>
         )}
@@ -241,7 +262,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Project Management */}
-      <div className="mb-8">
+      <div id="projects" className="mb-8 scroll-mt-4">
         <ProjectManager />
       </div>
 

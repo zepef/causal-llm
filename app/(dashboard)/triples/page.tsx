@@ -1,22 +1,14 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { getLlmRequestOptions } from '@/stores/settingsStore';
+import { extractTriples, type ExtractedConcept, type ExtractedTriple } from '@/lib/llm/api';
+import { errorMessage } from '@/lib/llm/client';
+import { normalizeConceptName } from '@/lib/graph/CausalGraph';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
+import { usePipelineRunnerStore } from '@/stores/pipelineRunnerStore';
 import { BatchProgress } from '@/components/ui/BatchProgress';
-import type { CausalTriple, CausalStatement, RelationType } from '@/types/graph';
-
-interface ExtractedTriple extends CausalTriple {
-  id: string;
-  statementId?: string;
-  statementText?: string;
-}
-
-interface ExtractedConcept {
-  name: string;
-  normalized: string;
-}
+import type { CausalStatement, RelationType } from '@/types/graph';
 
 const relationColors: Record<string, string> = {
   causes: 'bg-red-600',
@@ -53,8 +45,6 @@ const relationLabels: Record<string, string> = {
 export default function TriplesPage() {
   const [manualStatement, setManualStatement] = useState('');
   const [selectedStatementIds, setSelectedStatementIds] = useState<Set<string>>(new Set());
-  const [triples, setTriples] = useState<ExtractedTriple[]>([]);
-  const [concepts, setConcepts] = useState<ExtractedConcept[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [extractingStatementId, setExtractingStatementId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,53 +53,45 @@ export default function TriplesPage() {
   // Pipeline store
   const pipelineStatements = usePipelineStore((state) => state.statements);
   const pipelineTriples = usePipelineStore((state) => state.triples);
+
+  // Triples and concepts are read from the pipeline store, so statements that
+  // already have triples are not sent to the model again, even after
+  // navigating away and back.
+  const triples = useMemo<ExtractedTriple[]>(() => {
+    const statementText = new Map(pipelineStatements.map((s) => [s.id, s.text]));
+    return pipelineTriples.map((t, i) => ({
+      id: `${i}:${t.source}:${t.relation}:${t.target}`,
+      source: t.source,
+      relation: t.relation,
+      target: t.target,
+      confidence: t.confidence ?? 1,
+      statementId: t.statementId ?? '',
+      statementText: (t.statementId && statementText.get(t.statementId)) || '',
+    }));
+  }, [pipelineTriples, pipelineStatements]);
+  const concepts = useMemo<ExtractedConcept[]>(() => {
+    const byNormalized = new Map<string, ExtractedConcept>();
+    for (const t of pipelineTriples) {
+      for (const name of [t.source, t.target]) {
+        const normalized = normalizeConceptName(name);
+        if (!byNormalized.has(normalized)) byNormalized.set(normalized, { name, normalized });
+      }
+    }
+    return Array.from(byNormalized.values());
+  }, [pipelineTriples]);
   const addTriples = usePipelineStore((state) => state.addTriples);
+
+  // A full pipeline run fills the same store: a batch here would duplicate its requests
+  const isPipelineRunning = usePipelineRunnerStore((s) => s.isRunning);
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<CausalStatement, { triples: ExtractedTriple[]; concepts: ExtractedConcept[] }>();
 
   // Extract triples for a single statement
-  const extractTriplesForStatement = useCallback(async (
-    statementText: string,
-    statementId: string
-  ): Promise<{ triples: ExtractedTriple[]; concepts: ExtractedConcept[] }> => {
-    const response = await fetch('/api/llm/triples', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        statement: statementText,
-        statementId,
-        ...getLlmRequestOptions(),
-      }),
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error || 'Failed to extract triples');
-    }
-
-    const data = await response.json();
-    const extractedTriples = data.triples.map((t: {
-      id: string;
-      source: string;
-      relation: RelationType;
-      target: string;
-      confidence: number;
-    }) => ({
-      id: t.id,
-      source: t.source,
-      relation: t.relation,
-      target: t.target,
-      confidence: t.confidence,
-      statementId,
-      statementText,
-    }));
-
-    return {
-      triples: extractedTriples,
-      concepts: data.concepts,
-    };
-  }, []);
+  const extractTriplesForStatement = useCallback(
+    (statementText: string, statementId: string) => extractTriples({ id: statementId, text: statementText }),
+    []
+  );
 
   // Handle manual statement submission
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -124,12 +106,6 @@ export default function TriplesPage() {
         manualStatement.trim(),
         `manual-${Date.now()}`
       );
-      setTriples(prev => [...prev, ...result.triples]);
-      setConcepts(prev => {
-        const existing = new Set(prev.map(c => c.normalized));
-        const newConcepts = result.concepts.filter(c => !existing.has(c.normalized));
-        return [...prev, ...newConcepts];
-      });
       addTriples(result.triples.map(t => ({
         source: t.source,
         relation: t.relation,
@@ -152,12 +128,6 @@ export default function TriplesPage() {
 
     try {
       const result = await extractTriplesForStatement(statementText, statementId);
-      setTriples(prev => [...prev, ...result.triples]);
-      setConcepts(prev => {
-        const existing = new Set(prev.map(c => c.normalized));
-        const newConcepts = result.concepts.filter(c => !existing.has(c.normalized));
-        return [...prev, ...newConcepts];
-      });
       addTriples(result.triples.map(t => ({
         source: t.source,
         relation: t.relation,
@@ -181,16 +151,11 @@ export default function TriplesPage() {
 
     const selectedStatements = pipelineStatements.filter(s => selectedStatementIds.has(s.id));
 
+    const failures: string[] = [];
     for (const statement of selectedStatements) {
       try {
         setExtractingStatementId(statement.id);
         const result = await extractTriplesForStatement(statement.text, statement.id);
-        setTriples(prev => [...prev, ...result.triples]);
-        setConcepts(prev => {
-          const existing = new Set(prev.map(c => c.normalized));
-          const newConcepts = result.concepts.filter(c => !existing.has(c.normalized));
-          return [...prev, ...newConcepts];
-        });
         addTriples(result.triples.map(t => ({
           source: t.source,
           relation: t.relation,
@@ -199,8 +164,11 @@ export default function TriplesPage() {
           statementId: t.statementId,
         })));
       } catch (err) {
-        console.error(`Failed to extract for statement:`, err);
+        failures.push(`${statement.text.slice(0, 60)}: ${errorMessage(err)}`);
       }
+    }
+    if (failures.length > 0) {
+      setError(`${failures.length}/${selectedStatements.length} statement(s) failed. ${failures.join(' | ')}`);
     }
 
     setExtractingStatementId(null);
@@ -210,6 +178,7 @@ export default function TriplesPage() {
 
   // Generate triples for all statements without triples (batch)
   const handleGenerateForAll = async () => {
+    if (usePipelineRunnerStore.getState().isRunning) return;
     const statementsWithoutTriples = pipelineStatements.filter(
       (s) => !triples.some((t) => t.statementId === s.id)
     );
@@ -218,16 +187,8 @@ export default function TriplesPage() {
 
     await processBatch({
       items: statementsWithoutTriples,
-      processor: async (statement) => {
-        return extractTriplesForStatement(statement.text, statement.id);
-      },
+      processor: (statement, signal) => extractTriples(statement, { signal }),
       onItemComplete: (statement, result) => {
-        setTriples((prev) => [...prev, ...result.triples]);
-        setConcepts((prev) => {
-          const existing = new Set(prev.map((c) => c.normalized));
-          const newConcepts = result.concepts.filter((c) => !existing.has(c.normalized));
-          return [...prev, ...newConcepts];
-        });
         addTriples(
           result.triples.map((t) => ({
             source: t.source,
@@ -239,7 +200,6 @@ export default function TriplesPage() {
         );
       },
       getItemLabel: (statement) => statement.text.slice(0, 50) + '...',
-      delayBetweenItems: 1000,
     });
   };
 
@@ -350,7 +310,8 @@ export default function TriplesPage() {
                   </button>
                   <button
                     onClick={handleGenerateForAll}
-                    disabled={isBatchRunning || pipelineStatements.every((s) => triples.some((t) => t.statementId === s.id))}
+                    title={isPipelineRunning ? 'Disabled while the pipeline is running' : undefined}
+                    disabled={isBatchRunning || isPipelineRunning || pipelineStatements.every((s) => triples.some((t) => t.statementId === s.id))}
                     className="text-xs px-2 py-1 bg-purple-600/30 text-purple-400 rounded hover:bg-purple-600/50 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isBatchRunning ? 'Processing...' : 'Generate All'}
@@ -436,8 +397,8 @@ export default function TriplesPage() {
                 <div className="text-xs text-gray-500">Concepts</div>
               </div>
               <div className="bg-gray-800 rounded p-2 text-center">
-                <div className="text-xl font-bold text-white">{pipelineTriples.length}</div>
-                <div className="text-xs text-gray-500">In Pipeline</div>
+                <div className="text-xl font-bold text-white">{new Set(triples.map((t) => t.statementId).filter(Boolean)).size}</div>
+                <div className="text-xs text-gray-500">Statements covered</div>
               </div>
               <div className="bg-gray-800 rounded p-2 text-center">
                 <div className="text-xl font-bold text-white">{Object.keys(relationCounts).length}</div>

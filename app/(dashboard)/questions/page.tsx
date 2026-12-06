@@ -2,8 +2,11 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore, getLlmRequestOptions } from '@/stores/settingsStore';
+import { useHasApiKey } from '@/stores/settingsStore';
+import { generateQuestions } from '@/lib/llm/api';
+import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
+import { usePipelineRunnerStore } from '@/stores/pipelineRunnerStore';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalQuestion, TopicNode } from '@/types/graph';
 
@@ -24,7 +27,6 @@ const questionTypeLabels: Record<string, string> = {
 export default function QuestionsPage() {
   const [manualTopic, setManualTopic] = useState('');
   const [selectedTopicIds, setSelectedTopicIds] = useState<Set<string>>(new Set());
-  const [questions, setQuestions] = useState<CausalQuestion[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [generatingTopicId, setGeneratingTopicId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,50 +34,26 @@ export default function QuestionsPage() {
 
   // Pipeline store
   const pipelineTopics = usePipelineStore((state) => state.topics);
-  const pipelineQuestions = usePipelineStore((state) => state.questions);
+  // Questions live in the pipeline store only, so generated ones are never
+  // requested twice, even after navigating away and back
+  const questions = usePipelineStore((state) => state.questions);
   const addQuestions = usePipelineStore((state) => state.addQuestions);
 
-  // Settings store - get API key
-  const anthropicApiKey = useSettingsStore((state) => state.anthropicApiKey);
+  // A saved key or a usable server key; unknown status lets the server answer
+  const canCallLlm = useHasApiKey();
+
+  // A full pipeline run fills the same store: a batch here would duplicate its requests
+  const isPipelineRunning = usePipelineRunnerStore((s) => s.isRunning);
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<TopicNode, CausalQuestion[]>();
 
   // Generate questions for a single topic
-  const generateQuestionsForTopic = useCallback(async (
-    topicName: string,
-    topicId: string
-  ): Promise<CausalQuestion[]> => {
-    const response = await fetch('/api/llm/questions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        topic: topicName,
-        topicId,
-        existingQuestions: questions.map(q => q.text),
-        ...getLlmRequestOptions(),
-      }),
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error || 'Failed to generate questions');
-    }
-
-    const data = await response.json();
-    return data.questions.map((q: {
-      id: string;
-      text: string;
-      type: 'cause' | 'effect' | 'mechanism' | 'condition';
-      variables: string[];
-    }) => ({
-      id: q.id,
-      text: q.text,
-      type: q.type,
-      variables: q.variables,
-      topicId,
-    }));
-  }, [questions]);
+  const generateQuestionsForTopic = useCallback(
+    (topicName: string, topicId: string) =>
+      generateQuestions({ id: topicId, name: topicName }, questions.map((q) => q.text)),
+    [questions]
+  );
 
   // Handle manual topic submission
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -90,7 +68,6 @@ export default function QuestionsPage() {
         manualTopic.trim(),
         `manual-${Date.now()}`
       );
-      setQuestions(prev => [...prev, ...newQuestions]);
       addQuestions(newQuestions);
       setManualTopic('');
     } catch (err) {
@@ -107,7 +84,6 @@ export default function QuestionsPage() {
 
     try {
       const newQuestions = await generateQuestionsForTopic(topicName, topicId);
-      setQuestions(prev => [...prev, ...newQuestions]);
       addQuestions(newQuestions);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate questions');
@@ -125,15 +101,18 @@ export default function QuestionsPage() {
 
     const selectedTopics = pipelineTopics.filter(t => selectedTopicIds.has(t.id));
 
+    const failures: string[] = [];
     for (const topic of selectedTopics) {
       try {
         setGeneratingTopicId(topic.id);
         const newQuestions = await generateQuestionsForTopic(topic.name, topic.id);
-        setQuestions(prev => [...prev, ...newQuestions]);
         addQuestions(newQuestions);
       } catch (err) {
-        console.error(`Failed to generate for ${topic.name}:`, err);
+        failures.push(`${topic.name}: ${errorMessage(err)}`);
       }
+    }
+    if (failures.length > 0) {
+      setError(`${failures.length}/${selectedTopics.length} topic(s) failed. ${failures.join(' | ')}`);
     }
 
     setGeneratingTopicId(null);
@@ -143,6 +122,7 @@ export default function QuestionsPage() {
 
   // Batch generate for all topics
   const handleGenerateForAll = async () => {
+    if (usePipelineRunnerStore.getState().isRunning) return;
     // Filter to topics without questions
     const topicsWithoutQuestions = pipelineTopics.filter(
       (t) => !questions.some((q) => q.topicId === t.id)
@@ -155,42 +135,12 @@ export default function QuestionsPage() {
 
     await processBatch({
       items: topicsWithoutQuestions,
-      processor: async (topic) => {
-        const response = await fetch('/api/llm/questions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            topic: topic.name,
-            topicId: topic.id,
-            existingQuestions: questions.map(q => q.text),
-            ...getLlmRequestOptions(),
-          }),
-        });
-
-        if (!response.ok) {
-          throw new Error('Failed to generate questions');
-        }
-
-        const data = await response.json();
-        return data.questions.map((q: {
-          id: string;
-          text: string;
-          type: 'cause' | 'effect' | 'mechanism' | 'condition';
-          variables: string[];
-        }) => ({
-          id: q.id,
-          text: q.text,
-          type: q.type,
-          variables: q.variables,
-          topicId: topic.id,
-        }));
-      },
+      processor: (topic, signal) =>
+        generateQuestions(topic, usePipelineStore.getState().questions.map((q) => q.text), { signal }),
       onItemComplete: (_, result) => {
-        setQuestions((prev) => [...prev, ...result]);
         addQuestions(result);
       },
       getItemLabel: (topic) => topic.name,
-      delayBetweenItems: 1000, // 1 second delay to avoid rate limiting
     });
   };
 
@@ -290,7 +240,8 @@ export default function QuestionsPage() {
                 {/* Generate All Button */}
                 <button
                   onClick={handleGenerateForAll}
-                  disabled={isBatchRunning || !anthropicApiKey}
+                  disabled={isBatchRunning || isPipelineRunning || !canCallLlm}
+                  title={isPipelineRunning ? 'Disabled while the pipeline is running' : undefined}
                   className="w-full mb-3 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
                 >
                   {isBatchRunning ? 'Processing...' : 'Generate All'}
@@ -376,8 +327,8 @@ export default function QuestionsPage() {
                 <div className="text-xs text-gray-500">Questions</div>
               </div>
               <div className="bg-gray-800 rounded p-2 text-center">
-                <div className="text-xl font-bold text-white">{pipelineQuestions.length}</div>
-                <div className="text-xs text-gray-500">In Pipeline</div>
+                <div className="text-xl font-bold text-white">{new Set(questions.map((q) => q.topicId).filter(Boolean)).size}</div>
+                <div className="text-xs text-gray-500">Topics covered</div>
               </div>
             </div>
           </div>

@@ -124,6 +124,13 @@ export function ProjectManager({ compact = false }: ProjectManagerProps) {
 
   // Load project
   const handleLoadProject = async (projectId: string) => {
+    if (
+      hasPipelineData &&
+      projectId !== pipelineProjectId &&
+      !window.confirm('Load this project? Pipeline data that is not saved will be replaced.')
+    ) {
+      return;
+    }
     setSelectedProjectId(projectId);
     const success = await loadFromProject(projectId);
     if (success) {
@@ -135,6 +142,15 @@ export function ProjectManager({ compact = false }: ProjectManagerProps) {
 
   // Save to project
   const handleSaveToProject = async (projectId: string) => {
+    const project = projects.find((p) => p.id === projectId);
+    if (
+      projectId !== pipelineProjectId &&
+      !window.confirm(
+        `Save the current pipeline into "${project?.name ?? 'this project'}"? Its existing topics, questions, statements and triples will be replaced.`
+      )
+    ) {
+      return;
+    }
     const success = await saveToProject(projectId);
     if (success) {
       fetchProjects(); // Refresh to get updated counts

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.71.2",
+    "@huggingface/transformers": "^4.3.2",
     "@prisma/client": "^6.19.1",
     "@tensorflow/tfjs": "^4.22.0",
     "immer": "^11.1.0",

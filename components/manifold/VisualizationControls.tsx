@@ -2,6 +2,7 @@
 
 import { useEmbeddingStore } from '@/stores/embeddingStore';
 import { useGraphStore } from '@/stores/graphStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import type { UMAPConfig } from '@/types/graph';
 
 interface VisualizationControlsProps {
@@ -26,7 +27,9 @@ export function VisualizationControls({
     setConnectionOpacity,
   } = useEmbeddingStore();
 
-  const { is3DMode, toggle3DMode, showLabels, toggleLabels, analyticsComputed } = useGraphStore();
+  const { showLabels, toggleLabels, analyticsComputed } = useGraphStore();
+  const showEdgeLabels = useSettingsStore((s) => s.showEdgeLabels);
+  const setShowEdgeLabels = useSettingsStore((s) => s.setShowEdgeLabels);
 
   return (
     <div className="bg-gray-900 rounded-lg p-4 border border-gray-800 space-y-4">
@@ -196,17 +199,6 @@ export function VisualizationControls({
       <div className="space-y-3 pt-3 border-t border-gray-800">
         <h4 className="text-sm font-medium text-gray-400">View</h4>
 
-        {/* 2D/3D toggle */}
-        <label className="flex items-center gap-2 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={is3DMode}
-            onChange={toggle3DMode}
-            className="w-4 h-4 rounded bg-gray-800 border-gray-700 text-blue-600 focus:ring-blue-500"
-          />
-          <span className="text-sm text-gray-300">3D Mode</span>
-        </label>
-
         {/* Show labels */}
         <label className="flex items-center gap-2 cursor-pointer">
           <input
@@ -215,7 +207,18 @@ export function VisualizationControls({
             onChange={toggleLabels}
             className="w-4 h-4 rounded bg-gray-800 border-gray-700 text-blue-600 focus:ring-blue-500"
           />
-          <span className="text-sm text-gray-300">Show Labels</span>
+          <span className="text-sm text-gray-300">Node labels on hover</span>
+        </label>
+
+        {/* Show edge labels */}
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={showEdgeLabels}
+            onChange={(e) => setShowEdgeLabels(e.target.checked)}
+            className="w-4 h-4 rounded bg-gray-800 border-gray-700 text-blue-600 focus:ring-blue-500"
+          />
+          <span className="text-sm text-gray-300">Edge labels on hover</span>
         </label>
       </div>
     </div>

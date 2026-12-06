@@ -36,7 +36,6 @@ export function isLlmModelId(value: unknown): value is LlmModelId {
  * Spread into each route's zod object schema.
  */
 export const llmRequestOptionsShape = {
-  apiKey: z.string().min(1).optional(),
   model: z.enum(MODEL_IDS).optional(),
   maxTokens: z.number().int().min(MIN_MAX_TOKENS).max(MAX_MAX_TOKENS).optional(),
 };

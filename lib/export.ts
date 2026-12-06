@@ -1,7 +1,8 @@
 // DEMOCRITUS - Export/Import Utilities
 // Functions for exporting and importing pipeline data
 
-import type { TopicNode, CausalQuestion, CausalStatement, CausalTriple } from '@/types/graph';
+import { z } from 'zod';
+import type { TopicNode, CausalQuestion, CausalStatement, CausalTriple, RelationType } from '@/types/graph';
 
 export interface ExportData {
   version: string;
@@ -86,31 +87,85 @@ export function exportStatementsToCsv(statements: CausalStatement[]): string {
   return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
 }
 
+// Imported files are untrusted: validate every element so a malformed file is
+// rejected before the current pipeline is replaced. Fields the app can derive
+// get a default; required content (ids, texts, names) must be present.
+const tripleSchema = z.object({
+  source: z.string().min(1),
+  // Kept as written: earlier versions stored relation types the model invented
+  relation: z.string().min(1).transform((r) => r as RelationType),
+  target: z.string().min(1),
+  confidence: z.number().optional(),
+  // Provenance: statement the triple was extracted from
+  statementId: z.string().optional(),
+});
+
+const importSchema = z.object({
+  version: z.string().optional(),
+  exportedAt: z.string().optional(),
+  rootTopic: z.string().optional(),
+  topics: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string(),
+    description: z.string().optional(),
+    causalRelevance: z.string().optional(),
+    depth: z.number().int().nonnegative().catch(0),
+    parentId: z.string().optional(),
+    // The tree is rebuilt from parentId; nested children are kept as exported
+    children: z.array(z.unknown()).catch([]).transform((c) => c as TopicNode[]),
+    expanded: z.boolean().catch(false),
+    questionCount: z.number().optional(),
+  })),
+  questions: z.array(z.object({
+    id: z.string().min(1),
+    text: z.string(),
+    type: z.enum(['cause', 'effect', 'mechanism', 'condition']).catch('cause'),
+    variables: z.array(z.string()).catch([]),
+    // Absent for questions written by hand, outside the topic tree
+    topicId: z.string().optional(),
+  })),
+  statements: z.array(z.object({
+    id: z.string().min(1),
+    text: z.string(),
+    cause: z.string().optional(),
+    effect: z.string().optional(),
+    mechanism: z.string().optional(),
+    confidence: z.number().min(0).max(1).catch(1),
+    questionId: z.string().optional(),
+    triples: z.array(tripleSchema).catch([]),
+  })),
+  triples: z.array(tripleSchema),
+});
+
 /**
- * Parse imported JSON data
+ * Parse and validate imported JSON data.
+ * Throws an Error describing the first problem found.
  */
-export function parseImportedJson(jsonString: string): ExportData | null {
+export function parseImportedJson(jsonString: string): ExportData {
+  let raw: unknown;
   try {
-    const data = JSON.parse(jsonString);
-
-    // Validate basic structure
-    if (!data.topics || !data.questions || !data.statements || !data.triples) {
-      throw new Error('Invalid export format: missing required fields');
-    }
-
-    return {
-      version: data.version || '1.0',
-      exportedAt: data.exportedAt || new Date().toISOString(),
-      rootTopic: data.rootTopic,
-      topics: data.topics,
-      questions: data.questions,
-      statements: data.statements,
-      triples: data.triples,
-    };
-  } catch (error) {
-    console.error('Failed to parse import data:', error);
-    return null;
+    raw = JSON.parse(jsonString);
+  } catch {
+    throw new Error('Invalid JSON: the file could not be parsed');
   }
+
+  const result = importSchema.safeParse(raw);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const where = issue.path.length > 0 ? ` at ${issue.path.join('.')}` : '';
+    throw new Error(`Invalid export format${where}: ${issue.message}`);
+  }
+
+  const data = result.data;
+  return {
+    version: data.version || '1.0',
+    exportedAt: data.exportedAt || new Date().toISOString(),
+    rootTopic: data.rootTopic,
+    topics: data.topics,
+    questions: data.questions,
+    statements: data.statements,
+    triples: data.triples,
+  };
 }
 
 /**

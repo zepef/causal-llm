@@ -201,3 +201,147 @@ describe('helpers', () => {
     expect(normalizeConceptName('  Global   Warming ')).toBe('global warming');
   });
 });
+
+describe('CausalGraph: relation-aware queries', () => {
+  // smoking -increases-> tar -increases-> cancer
+  // exercise -decreases-> weight -increases-> diabetes
+  // ice_cream -correlates_with-> drowning ; heat -causes-> ice_cream, heat -causes-> drowning
+  const g = graphOf([
+    ['smoking', 'increases', 'tar'],
+    ['tar', 'increases', 'cancer'],
+    ['exercise', 'decreases', 'weight'],
+    ['weight', 'increases', 'diabetes'],
+    ['heat', 'causes', 'ice_cream'],
+    ['heat', 'causes', 'drowning'],
+    ['ice_cream', 'correlates_with', 'drowning'],
+  ]);
+
+  it('does not treat correlations as causes by default', () => {
+    expect(ids(g.findCauses('drowning'))).toEqual(['heat']);
+    expect(ids(g.findAllAncestors('drowning'))).toEqual(['heat']);
+    expect(g.findShortestPath('ice_cream', 'drowning')).toBeNull();
+    expect(ids(g.findRootCauses('drowning'))).toEqual(['heat']);
+  });
+
+  it('follows correlations when asked to', () => {
+    const all = { relations: ['causes', 'correlates_with'] as RelationType[] };
+    expect(ids(g.findCauses('drowning', all))).toEqual(['heat', 'ice_cream']);
+    expect(g.findShortestPath('ice_cream', 'drowning', all)).toEqual(['ice_cream', 'drowning']);
+    // ice_cream is a leaf once correlations are ignored
+    expect(ids(g.findUltimateEffects('heat'))).toEqual(['drowning', 'ice_cream']);
+    expect(ids(g.findUltimateEffects('heat', all))).toEqual(['drowning']);
+  });
+
+  it('filters by relation type and confidence', () => {
+    const h = new CausalGraph();
+    for (const id of ['a', 'b', 'c']) h.addNode({ id, label: id, type: 'concept' });
+    h.addEdge({ id: 'ab', source: 'a', target: 'b', relationType: 'causes', confidence: 0.9 });
+    h.addEdge({ id: 'bc', source: 'b', target: 'c', relationType: 'enables', confidence: 0.3 });
+
+    expect(ids(h.findAllDescendants('a'))).toEqual(['b', 'c']);
+    expect(ids(h.findAllDescendants('a', { minConfidence: 0.5 }))).toEqual(['b']);
+    expect(ids(h.findAllDescendants('a', { relations: ['enables'] }))).toEqual([]);
+  });
+
+  it('chains polarity along paths', () => {
+    expect(g.explainPath(['smoking', 'tar', 'cancer']).polarity).toBe('positive');
+    const exercise = g.explainPath(['exercise', 'weight', 'diabetes']);
+    expect(exercise.polarity).toBe('negative');
+    expect(exercise.steps.map((s) => s.relations)).toEqual([['decreases'], ['increases']]);
+  });
+
+  it('marks unsigned or conflicting steps as unknown', () => {
+    const h = graphOf([
+      ['a', 'modulates', 'b'],
+      ['b', 'increases', 'c'],
+      ['x', 'increases', 'y'],
+      ['x', 'decreases', 'y'],
+      ['p', 'prevents', 'q'],
+      ['q', 'inhibits', 'r'],
+    ]);
+    expect(h.explainPath(['a', 'b', 'c']).polarity).toBe('unknown');
+    expect(h.explainPath(['x', 'y']).polarity).toBe('unknown');
+    expect(h.explainPath(['p', 'q', 'r']).polarity).toBe('positive'); // two negatives
+  });
+
+  it('returns paths shortest first and caps their number', () => {
+    const h = graphOf([
+      ['a', 'causes', 'b'],
+      ['b', 'causes', 'c'],
+      ['a', 'causes', 'c'],
+      ['a', 'causes', 'd'],
+      ['d', 'causes', 'c'],
+    ]);
+    const paths = h.findCausalPaths('a', 'c');
+    expect(paths[0]).toEqual(['a', 'c']);
+    expect(paths).toHaveLength(3);
+    expect(h.findCausalPaths('a', 'c', 10, { maxPaths: 2 })).toHaveLength(2);
+  });
+
+  it('does not report a node as its own ancestor through a cycle', () => {
+    const h = graphOf([
+      ['a', 'causes', 'b'],
+      ['b', 'causes', 'a'],
+    ]);
+    expect(ids(h.findAllAncestors('a'))).toEqual(['b']);
+  });
+});
+
+describe('net polarity over paths', () => {
+  it('agrees, conflicts or stays unknown', async () => {
+    const { netPolarity } = await import('@/lib/graph/relations');
+    expect(netPolarity(['positive', 'positive'])).toBe('positive');
+    expect(netPolarity(['negative'])).toBe('negative');
+    expect(netPolarity(['positive', 'negative'])).toBe('mixed');
+    expect(netPolarity(['positive', 'unknown'])).toBe('unknown');
+    expect(netPolarity([])).toBe('unknown');
+  });
+});
+
+describe('bounded and reproducible algorithms', () => {
+  const node = (id: string) => ({ id, label: id, type: 'concept' as const });
+
+  it('findCausalPaths stays fast on a dense graph and returns the shortest path first', () => {
+    // Layered DAG: 12 layers of 4 fully connected nodes = 4^11 paths
+    const g = new CausalGraph();
+    const layers = 12, width = 4;
+    for (let l = 0; l < layers; l++) for (let w = 0; w < width; w++) g.addNode(node(`n${l}_${w}`));
+    g.addNode(node('S')); g.addNode(node('T')); g.addNode(node('X'));
+    for (let w = 0; w < width; w++) {
+      g.addEdge({ id: `s${w}`, source: 'S', target: `n0_${w}`, relationType: 'causes' });
+      g.addEdge({ id: `t${w}`, source: `n${layers - 1}_${w}`, target: 'T', relationType: 'causes' });
+    }
+    for (let l = 0; l < layers - 1; l++)
+      for (let a = 0; a < width; a++)
+        for (let b = 0; b < width; b++)
+          g.addEdge({ id: `e${l}_${a}_${b}`, source: `n${l}_${a}`, target: `n${l + 1}_${b}`, relationType: 'causes' });
+    g.addEdge({ id: 'shortcut', source: 'S', target: 'T', relationType: 'causes' });
+
+    const started = Date.now();
+    const paths = g.findCausalPaths('S', 'T', 20);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(paths.length).toBeGreaterThan(1);
+    expect(paths.length).toBeLessThanOrEqual(200);
+    expect(paths[0]).toEqual(['S', 'T']);
+    for (let i = 1; i < paths.length; i++) expect(paths[i].length).toBeGreaterThanOrEqual(paths[i - 1].length);
+    expect(g.findCausalPaths('S', 'X')).toEqual([]);
+
+    // Stopping at the step budget is reported, not only at the path budget
+    const bySteps = g.searchCausalPaths('S', 'T', 20, { maxPaths: 10_000, maxSteps: 500 });
+    expect(bySteps.paths.length).toBeLessThan(10_000);
+    expect(bySteps.truncated).toBe(true);
+    expect(g.searchCausalPaths('S', 'T', 2)).toEqual({ paths: [['S', 'T']], truncated: false });
+  });
+
+  it('detectCommunities gives the same result on every run', () => {
+    const g = new CausalGraph();
+    const ids = Array.from({ length: 30 }, (_, i) => `v${i}`);
+    ids.forEach((id) => g.addNode(node(id)));
+    for (let i = 0; i < 15; i++) for (let k = i + 1; k < 15; k += 3) g.addEdge({ id: `a${i}_${k}`, source: ids[i], target: ids[k], relationType: 'causes' });
+    for (let i = 15; i < 30; i++) for (let k = i + 1; k < 30; k += 3) g.addEdge({ id: `b${i}_${k}`, source: ids[i], target: ids[k], relationType: 'causes' });
+    g.addEdge({ id: 'bridge', source: 'v0', target: 'v15', relationType: 'causes' });
+    const signature = () => JSON.stringify(g.detectCommunities().map((c) => [...c.nodes].sort()).sort());
+    const first = signature();
+    for (let r = 0; r < 5; r++) expect(signature()).toBe(first);
+  });
+});

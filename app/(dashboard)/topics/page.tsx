@@ -2,7 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
-import { getLlmRequestOptions } from '@/stores/settingsStore';
+import { expandTopic as expandTopicApi, toTopicNodes } from '@/lib/llm/api';
 import type { TopicNode } from '@/types/graph';
 
 export default function TopicsPage() {
@@ -20,41 +20,13 @@ export default function TopicsPage() {
   // Settings store - get API key
 
   // Expand a topic via LLM
-  const expandTopic = useCallback(async (
-    topicName: string,
-    depth: number = 0,
-    parentId?: string
-  ): Promise<TopicNode[]> => {
-    const response = await fetch('/api/llm/topics', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ topic: topicName, depth, maxDepth: 5, ...getLlmRequestOptions() }),
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error || 'Failed to expand topic');
-    }
-
-    const data = await response.json();
-
-    return data.subtopics.map((st: {
-      id: string;
-      name: string;
-      description: string;
-      causalRelevance: string;
-    }) => ({
-      id: st.id,
-      name: st.name,
-      description: st.description,
-      causalRelevance: st.causalRelevance,
-      depth: depth + 1,
-      parentId,
-      children: [],
-      expanded: false,
-      questionCount: 0,
-    }));
-  }, []);
+  const expandTopic = useCallback(
+    async (topicName: string, depth: number = 0, parentId?: string): Promise<TopicNode[]> => {
+      const subtopics = await expandTopicApi({ name: topicName, depth }, 5);
+      return toTopicNodes(subtopics, { id: parentId ?? '', depth }).map((t) => ({ ...t, parentId }));
+    },
+    []
+  );
 
   // Handle initial topic submission
   const handleSubmit = async (e: React.FormEvent) => {
@@ -66,10 +38,11 @@ export default function TopicsPage() {
     setTotalExpanded(0);
 
     try {
-      const children = await expandTopic(rootTopic.trim(), 0, 'root');
+      const rootId = `root-${Date.now()}`;
+      const children = await expandTopic(rootTopic.trim(), 0, rootId);
 
       const rootNode: TopicNode = {
-        id: `root-${Date.now()}`,
+        id: rootId,
         name: rootTopic.trim(),
         description: 'Root topic for causal exploration',
         causalRelevance: '',

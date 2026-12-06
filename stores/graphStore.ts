@@ -1,14 +1,38 @@
 // DEMOCRITUS - Graph state management with Zustand
 // Central store for causal graph state
 
-import { enableMapSet } from 'immer';
+import { castDraft, enableMapSet, type Draft } from 'immer';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import type { CausalNode, CausalEdge, RelationType, GraphStats, CausalQueryResult, GraphAnalytics } from '@/types/graph';
+import {
+  CAUSAL_RELATIONS,
+  edgePredicate,
+  netPolarity,
+  type TraversalOptions,
+} from '@/lib/graph/relations';
+
+function nodeQuery(
+  query: CausalQueryResult['query'],
+  sourceNodeId: string,
+  results: CausalNode[],
+  options: TraversalOptions = {}
+): CausalQueryResult {
+  return {
+    query,
+    sourceNodeId,
+    results,
+    relations: [...(options.relations ?? CAUSAL_RELATIONS)],
+    minConfidence: options.minConfidence ?? 0,
+  };
+}
 import { CausalGraph } from '@/lib/graph/CausalGraph';
 
 // Enable Immer MapSet plugin
 enableMapSet();
+
+// Most paths a causal path query lists; past it the result is marked truncated
+const MAX_QUERY_PATHS = 200;
 
 interface GraphState {
   // Core graph instance
@@ -29,8 +53,6 @@ interface GraphState {
 
   // View state
   showLabels: boolean;
-  showEdgeLabels: boolean;
-  is3DMode: boolean;
 
   // Computed (cached)
   stats: GraphStats | null;
@@ -65,8 +87,6 @@ interface GraphState {
 
   // View
   toggleLabels: () => void;
-  toggleEdgeLabels: () => void;
-  toggle3DMode: () => void;
 
   // Graph operations
   loadGraph: (data: { nodes: CausalNode[]; edges: CausalEdge[] }) => void;
@@ -79,19 +99,40 @@ interface GraphState {
   refreshStats: () => void;
 
   // Causal Queries
-  queryCauses: (nodeId: string) => void;
-  queryEffects: (nodeId: string) => void;
-  queryAncestors: (nodeId: string) => void;
-  queryDescendants: (nodeId: string) => void;
-  queryRootCauses: (nodeId: string) => void;
-  queryUltimateEffects: (nodeId: string) => void;
-  queryPath: (fromId: string, toId: string) => void;
+  queryCauses: (nodeId: string, options?: TraversalOptions) => void;
+  queryEffects: (nodeId: string, options?: TraversalOptions) => void;
+  queryAncestors: (nodeId: string, options?: TraversalOptions) => void;
+  queryDescendants: (nodeId: string, options?: TraversalOptions) => void;
+  queryRootCauses: (nodeId: string, options?: TraversalOptions) => void;
+  queryUltimateEffects: (nodeId: string, options?: TraversalOptions) => void;
+  queryPath: (fromId: string, toId: string, options?: TraversalOptions) => void;
   clearQueryResult: () => void;
   highlightQueryResults: () => void;
 
   // Analytics
   computeAnalytics: () => void;
   clearAnalytics: () => void;
+}
+
+// CausalGraph is a class instance, which Immer does not draft: mutations go to
+// the live object and leave the reference unchanged. Give the graph a new
+// identity after every mutation so subscribers and memos keyed on it update.
+function markGraphChanged(state: Draft<GraphState>) {
+  state.graph = castDraft((state.graph as CausalGraph).withNewIdentity());
+  state.stats = null;
+}
+
+// Build a graph off-store so a duplicate id or a dangling edge throws before
+// the current graph is touched.
+function buildGraph(data: { nodes: CausalNode[]; edges: CausalEdge[] }): CausalGraph {
+  const graph = new CausalGraph();
+  for (const node of data.nodes) {
+    graph.addNode(node);
+  }
+  for (const edge of data.edges) {
+    graph.addEdge(edge);
+  }
+  return graph;
 }
 
 export const useGraphStore = create<GraphState>()(
@@ -108,8 +149,6 @@ export const useGraphStore = create<GraphState>()(
     filteredNodeIds: null,
     filteredEdgeIds: null,
     showLabels: true,
-    showEdgeLabels: false,
-    is3DMode: true,
     stats: null,
     queryResult: null,
     analytics: null,
@@ -119,13 +158,13 @@ export const useGraphStore = create<GraphState>()(
     addNode: (node) =>
       set((state) => {
         state.graph.addNode(node);
-        state.stats = null; // Invalidate cache
+        markGraphChanged(state);
       }),
 
     addEdge: (edge) =>
       set((state) => {
         state.graph.addEdge(edge);
-        state.stats = null;
+        markGraphChanged(state);
       }),
 
     removeNode: (nodeId) =>
@@ -135,7 +174,7 @@ export const useGraphStore = create<GraphState>()(
           state.selectedNodeId = null;
         }
         state.highlightedNodes.delete(nodeId);
-        state.stats = null;
+        markGraphChanged(state);
       }),
 
     removeEdge: (edgeId) =>
@@ -145,17 +184,19 @@ export const useGraphStore = create<GraphState>()(
           state.selectedEdgeId = null;
         }
         state.highlightedEdges.delete(edgeId);
-        state.stats = null;
+        markGraphChanged(state);
       }),
 
     updateNode: (nodeId, updates) =>
       set((state) => {
         state.graph.updateNode(nodeId, updates);
+        markGraphChanged(state);
       }),
 
     updateEdge: (edgeId, updates) =>
       set((state) => {
         state.graph.updateEdge(edgeId, updates);
+        markGraphChanged(state);
       }),
 
     // Selection
@@ -229,36 +270,22 @@ export const useGraphStore = create<GraphState>()(
         state.showLabels = !state.showLabels;
       }),
 
-    toggleEdgeLabels: () =>
-      set((state) => {
-        state.showEdgeLabels = !state.showEdgeLabels;
-      }),
-
-    toggle3DMode: () =>
-      set((state) => {
-        state.is3DMode = !state.is3DMode;
-      }),
-
     // Graph operations
-    loadGraph: (data) =>
+    loadGraph: (data) => {
+      const graph = buildGraph(data);
       set((state) => {
-        state.graph.clear();
-        for (const node of data.nodes) {
-          state.graph.addNode(node);
-        }
-        for (const edge of data.edges) {
-          state.graph.addEdge(edge);
-        }
+        state.graph = graph;
         state.selectedNodeId = null;
         state.selectedEdgeId = null;
         state.highlightedNodes.clear();
         state.highlightedEdges.clear();
         state.stats = null;
-      }),
+      });
+    },
 
     clearGraph: () =>
       set((state) => {
-        state.graph.clear();
+        state.graph = new CausalGraph();
         state.selectedNodeId = null;
         state.selectedEdgeId = null;
         state.highlightedNodes.clear();
@@ -282,7 +309,7 @@ export const useGraphStore = create<GraphState>()(
             }
           }
         }
-        state.stats = null;
+        markGraphChanged(state);
       }),
 
     // Utility functions
@@ -328,90 +355,64 @@ export const useGraphStore = create<GraphState>()(
         state.stats = state.graph.getStats();
       }),
 
-    // Causal Query Actions
-    queryCauses: (nodeId) =>
+    // Causal Query Actions (options: relation types / min confidence to follow)
+    queryCauses: (nodeId, options) =>
       set((state) => {
-        const results = state.graph.findCauses(nodeId);
-        state.queryResult = {
-          query: 'causes',
-          sourceNodeId: nodeId,
-          results,
-        };
+        state.queryResult = nodeQuery('causes', nodeId, state.graph.findCauses(nodeId, options), options);
       }),
 
-    queryEffects: (nodeId) =>
+    queryEffects: (nodeId, options) =>
       set((state) => {
-        const results = state.graph.findEffects(nodeId);
-        state.queryResult = {
-          query: 'effects',
-          sourceNodeId: nodeId,
-          results,
-        };
+        state.queryResult = nodeQuery('effects', nodeId, state.graph.findEffects(nodeId, options), options);
       }),
 
-    queryAncestors: (nodeId) =>
+    queryAncestors: (nodeId, options) =>
       set((state) => {
-        const results = state.graph.findAllAncestors(nodeId);
-        state.queryResult = {
-          query: 'ancestors',
-          sourceNodeId: nodeId,
-          results,
-        };
+        state.queryResult = nodeQuery('ancestors', nodeId, state.graph.findAllAncestors(nodeId, options), options);
       }),
 
-    queryDescendants: (nodeId) =>
+    queryDescendants: (nodeId, options) =>
       set((state) => {
-        const results = state.graph.findAllDescendants(nodeId);
-        state.queryResult = {
-          query: 'descendants',
-          sourceNodeId: nodeId,
-          results,
-        };
+        state.queryResult = nodeQuery('descendants', nodeId, state.graph.findAllDescendants(nodeId, options), options);
       }),
 
-    queryRootCauses: (nodeId) =>
+    queryRootCauses: (nodeId, options) =>
       set((state) => {
-        const results = state.graph.findRootCauses(nodeId);
-        state.queryResult = {
-          query: 'rootCauses',
-          sourceNodeId: nodeId,
-          results,
-        };
+        state.queryResult = nodeQuery('rootCauses', nodeId, state.graph.findRootCauses(nodeId, options), options);
       }),
 
-    queryUltimateEffects: (nodeId) =>
+    queryUltimateEffects: (nodeId, options) =>
       set((state) => {
-        const results = state.graph.findUltimateEffects(nodeId);
-        state.queryResult = {
-          query: 'ultimateEffects',
-          sourceNodeId: nodeId,
-          results,
-        };
+        state.queryResult = nodeQuery(
+          'ultimateEffects',
+          nodeId,
+          state.graph.findUltimateEffects(nodeId, options),
+          options
+        );
       }),
 
-    queryPath: (fromId, toId) =>
+    queryPath: (fromId, toId, options) =>
       set((state) => {
-        const paths = state.graph.findCausalPaths(fromId, toId, 10);
-        const shortestPath = state.graph.findShortestPath(fromId, toId);
+        // Shortest first; the shortest path is always the first entry.
+        // truncated: the search stopped at its path or step budget.
+        const { paths, truncated } = state.graph.searchCausalPaths(fromId, toId, 10, { ...options, maxPaths: MAX_QUERY_PATHS });
+        const explanations = paths.map((p) => state.graph.explainPath(p, options));
 
-        // Collect all nodes on the paths
-        const nodeIds = new Set<string>();
-        for (const path of paths) {
-          for (const id of path) {
-            nodeIds.add(id);
-          }
-        }
-
+        const nodeIds = new Set(paths.flat());
         const results = Array.from(nodeIds)
           .map((id) => state.graph.getNode(id))
           .filter((n): n is CausalNode => n !== undefined);
 
         state.queryResult = {
-          query: 'path',
-          sourceNodeId: fromId,
+          ...nodeQuery('path', fromId, results, options),
           targetNodeId: toId,
-          results,
-          paths: shortestPath ? [shortestPath, ...paths.filter(p => p.length > shortestPath.length)] : paths,
+          paths,
+          pathPolarities: explanations.map((e) => e.polarity),
+          pathSteps: explanations.map((e) =>
+            e.steps.map(({ from, to, relations }) => ({ from, to, relations }))
+          ),
+          netPolarity: netPolarity(explanations.map((e) => e.polarity)),
+          truncated,
         };
       }),
 
@@ -422,28 +423,34 @@ export const useGraphStore = create<GraphState>()(
 
     highlightQueryResults: () =>
       set((state) => {
-        if (!state.queryResult) return;
+        const result = state.queryResult;
+        if (!result) return;
 
         state.highlightedNodes.clear();
         state.highlightedEdges.clear();
 
-        // Add the source node
-        state.highlightedNodes.add(state.queryResult.sourceNodeId);
+        state.highlightedNodes.add(result.sourceNodeId);
+        if (result.targetNodeId) state.highlightedNodes.add(result.targetNodeId);
+        for (const node of result.results) state.highlightedNodes.add(node.id);
 
-        // Add target node if it's a path query
-        if (state.queryResult.targetNodeId) {
-          state.highlightedNodes.add(state.queryResult.targetNodeId);
-        }
-
-        // Add all result nodes
-        for (const node of state.queryResult.results) {
-          state.highlightedNodes.add(node.id);
-        }
-
-        // Find and highlight edges between highlighted nodes
-        for (const edge of state.graph.getAllEdges()) {
-          if (state.highlightedNodes.has(edge.source) && state.highlightedNodes.has(edge.target)) {
-            state.highlightedEdges.add(edge.id);
+        // Only the edges the query actually followed.
+        const followed = edgePredicate(result);
+        if (result.pathSteps) {
+          const steps = new Set(result.pathSteps.flat().map((st) => `${st.from}\u0000${st.to}`));
+          for (const edge of state.graph.getAllEdges()) {
+            if (followed(edge) && steps.has(`${edge.source}\u0000${edge.target}`)) {
+              state.highlightedEdges.add(edge.id);
+            }
+          }
+        } else {
+          for (const edge of state.graph.getAllEdges()) {
+            if (
+              followed(edge) &&
+              state.highlightedNodes.has(edge.source) &&
+              state.highlightedNodes.has(edge.target)
+            ) {
+              state.highlightedEdges.add(edge.id);
+            }
           }
         }
       }),

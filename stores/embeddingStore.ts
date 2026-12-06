@@ -14,6 +14,8 @@ interface EmbeddingData {
   label: string;
   domain?: string;
   vector: number[];
+  /** Input (semantic) embedding when `vector` holds a Geometric Transformer refinement. */
+  sourceVector?: number[];
   umap2d?: [number, number];
   umap3d?: [number, number, number];
 }

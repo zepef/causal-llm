@@ -12,6 +12,28 @@ import type {
   SerializedGraph,
   CausalGraphData,
 } from '@/types/graph';
+import {
+  chainSign,
+  edgePredicate,
+  signToPolarity,
+  stepSign,
+  type EdgePredicate,
+  type Polarity,
+  type TraversalOptions,
+} from './relations';
+
+export interface PathStep {
+  from: string;
+  to: string;
+  relations: RelationType[];
+  polarity: Polarity;
+}
+
+export interface PathExplanation {
+  path: string[];
+  steps: PathStep[];
+  polarity: Polarity;
+}
 
 /**
  * CausalGraph - Main graph data structure for DEMOCRITUS
@@ -23,6 +45,18 @@ import type {
  * - Graph metrics and statistics
  * - Serialization/deserialization
  */
+/** Small seeded PRNG (mulberry32), for reproducible graph algorithms. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export class CausalGraph {
   private nodes: Map<string, CausalNode>;
   private edges: Map<string, CausalEdge>;
@@ -233,143 +267,212 @@ export class CausalGraph {
   }
 
   // ============ Causal Queries ============
+  // All queries follow only the edges allowed by TraversalOptions. By default
+  // that excludes `correlates_with`: an association is not a causal link, so
+  // it must not make a node a "cause", an "ancestor" or a step on a path.
 
-  /**
-   * Find direct causes of a node (nodes with edges pointing TO this node)
-   */
-  findCauses(nodeId: string): CausalNode[] {
-    const causeIds = this.getInNeighbors(nodeId);
-    return causeIds.map(id => this.nodes.get(id)!).filter(Boolean);
+  private allowedOutEdges(nodeId: string, allowed: EdgePredicate): CausalEdge[] {
+    return this.getConnectedEdges(nodeId).filter((e) => e.source === nodeId && allowed(e));
   }
 
-  /**
-   * Find direct effects of a node (nodes this node points TO)
-   */
-  findEffects(nodeId: string): CausalNode[] {
-    const effectIds = this.getOutNeighbors(nodeId);
-    return effectIds.map(id => this.nodes.get(id)!).filter(Boolean);
+  private allowedInEdges(nodeId: string, allowed: EdgePredicate): CausalEdge[] {
+    return this.getConnectedEdges(nodeId).filter((e) => e.target === nodeId && allowed(e));
   }
 
-  /**
-   * Find all ancestors (all upstream nodes via BFS)
-   */
-  findAllAncestors(nodeId: string): CausalNode[] {
+  private allowedOutNeighbors(nodeId: string, allowed: EdgePredicate): string[] {
+    return [...new Set(this.allowedOutEdges(nodeId, allowed).map((e) => e.target))];
+  }
+
+  private allowedInNeighbors(nodeId: string, allowed: EdgePredicate): string[] {
+    return [...new Set(this.allowedInEdges(nodeId, allowed).map((e) => e.source))];
+  }
+
+  private toNodes(ids: Iterable<string>): CausalNode[] {
+    return [...ids].map((id) => this.nodes.get(id)).filter((n): n is CausalNode => n !== undefined);
+  }
+
+  private reachable(nodeId: string, step: (id: string) => string[]): Set<string> {
     const visited = new Set<string>();
-    const queue = [...this.getInNeighbors(nodeId)];
-
+    const queue = step(nodeId);
     while (queue.length > 0) {
       const current = queue.shift()!;
       if (visited.has(current)) continue;
       visited.add(current);
-
-      for (const ancestor of this.getInNeighbors(current)) {
-        if (!visited.has(ancestor)) {
-          queue.push(ancestor);
-        }
-      }
+      for (const next of step(current)) if (!visited.has(next)) queue.push(next);
     }
-
-    return Array.from(visited).map(id => this.nodes.get(id)!).filter(Boolean);
+    visited.delete(nodeId); // a cycle back to the start does not make a node its own cause
+    return visited;
   }
 
-  /**
-   * Find all descendants (all downstream nodes via BFS)
-   */
-  findAllDescendants(nodeId: string): CausalNode[] {
-    const visited = new Set<string>();
-    const queue = [...this.getOutNeighbors(nodeId)];
-
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      if (visited.has(current)) continue;
-      visited.add(current);
-
-      for (const descendant of this.getOutNeighbors(current)) {
-        if (!visited.has(descendant)) {
-          queue.push(descendant);
-        }
-      }
-    }
-
-    return Array.from(visited).map(id => this.nodes.get(id)!).filter(Boolean);
+  /** Direct causes: sources of allowed edges pointing to this node. */
+  findCauses(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    return this.toNodes(this.allowedInNeighbors(nodeId, edgePredicate(options)));
   }
 
-  /**
-   * Find shortest path between two nodes (BFS)
-   */
-  findShortestPath(fromId: string, toId: string): string[] | null {
-    if (fromId === toId) return [fromId];
+  /** Direct effects: targets of allowed edges leaving this node. */
+  findEffects(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    return this.toNodes(this.allowedOutNeighbors(nodeId, edgePredicate(options)));
+  }
+
+  /** All upstream nodes through allowed edges. */
+  findAllAncestors(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    const allowed = edgePredicate(options);
+    return this.toNodes(this.reachable(nodeId, (id) => this.allowedInNeighbors(id, allowed)));
+  }
+
+  /** All downstream nodes through allowed edges. */
+  findAllDescendants(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    const allowed = edgePredicate(options);
+    return this.toNodes(this.reachable(nodeId, (id) => this.allowedOutNeighbors(id, allowed)));
+  }
+
+  /** Shortest directed path through allowed edges (BFS), as node ids. */
+  findShortestPath(fromId: string, toId: string, options?: TraversalOptions): string[] | null {
     if (!this.hasNode(fromId) || !this.hasNode(toId)) return null;
+    if (fromId === toId) return [fromId];
 
-    const visited = new Set<string>([fromId]);
-    const queue: { nodeId: string; path: string[] }[] = [{ nodeId: fromId, path: [fromId] }];
-
+    const allowed = edgePredicate(options);
+    const previous = new Map<string, string>([[fromId, fromId]]);
+    const queue = [fromId];
     while (queue.length > 0) {
-      const { nodeId, path } = queue.shift()!;
-
-      for (const neighbor of this.getOutNeighbors(nodeId)) {
-        if (neighbor === toId) {
-          return [...path, neighbor];
+      const current = queue.shift()!;
+      for (const next of this.allowedOutNeighbors(current, allowed)) {
+        if (previous.has(next)) continue;
+        previous.set(next, current);
+        if (next === toId) {
+          const path = [toId];
+          while (path[0] !== fromId) path.unshift(previous.get(path[0])!);
+          return path;
         }
-
-        if (!visited.has(neighbor)) {
-          visited.add(neighbor);
-          queue.push({ nodeId: neighbor, path: [...path, neighbor] });
-        }
+        queue.push(next);
       }
     }
-
-    return null; // No path found
+    return null;
   }
 
   /**
-   * Find all causal paths between two nodes (DFS with max depth)
+   * Simple directed paths through allowed edges, shortest first.
+   * maxDepth bounds the number of nodes on a path; maxPaths bounds the result
+   * and maxSteps the work, since the number of paths grows exponentially with
+   * graph density.
    */
-  findCausalPaths(fromId: string, toId: string, maxDepth: number = 10): string[][] {
-    if (!this.hasNode(fromId) || !this.hasNode(toId)) return [];
-    if (fromId === toId) return [[fromId]];
+  findCausalPaths(
+    fromId: string,
+    toId: string,
+    maxDepth: number = 10,
+    options?: TraversalOptions & { maxPaths?: number; maxSteps?: number }
+  ): string[][] {
+    return this.searchCausalPaths(fromId, toId, maxDepth, options).paths;
+  }
+
+  /**
+   * findCausalPaths, plus whether the search stopped early (maxPaths paths
+   * found, or maxSteps steps spent) so that more paths may exist.
+   */
+  searchCausalPaths(
+    fromId: string,
+    toId: string,
+    maxDepth: number = 10,
+    options?: TraversalOptions & { maxPaths?: number; maxSteps?: number }
+  ): { paths: string[][]; truncated: boolean } {
+    if (!this.hasNode(fromId) || !this.hasNode(toId)) return { paths: [], truncated: false };
+    if (fromId === toId) return { paths: [[fromId]], truncated: false };
+
+    const allowed = edgePredicate(options);
+    const maxPaths = options?.maxPaths ?? 200;
+    const maxSteps = options?.maxSteps ?? 200_000;
+    const maxEdges = maxDepth - 1;
+
+    // Simple paths can be exponential in number. Paths are produced by
+    // increasing length (iterative deepening), pruned with each node's distance
+    // to the target, and the search stops after maxPaths paths or maxSteps
+    // steps: a dense graph cannot freeze the page, and a truncated result
+    // still holds the most direct paths.
+    const distToTarget = new Map<string, number>([[toId, 0]]);
+    const queue = [toId];
+    while (queue.length > 0) {
+      const node = queue.shift()!;
+      const d = distToTarget.get(node)!;
+      for (const parent of this.allowedInNeighbors(node, allowed)) {
+        if (!distToTarget.has(parent)) {
+          distToTarget.set(parent, d + 1);
+          queue.push(parent);
+        }
+      }
+    }
+    const shortest = distToTarget.get(fromId);
+    if (shortest === undefined) return { paths: [], truncated: false };
 
     const paths: string[][] = [];
+    let steps = 0;
 
-    const dfs = (current: string, path: string[], visited: Set<string>) => {
-      if (path.length > maxDepth) return;
-
+    // Collect the simple paths of exactly `length` edges
+    const dfs = (current: string, path: string[], onPath: Set<string>, length: number) => {
+      if (paths.length >= maxPaths || ++steps > maxSteps) return;
+      const used = path.length - 1;
       if (current === toId) {
-        paths.push([...path]);
+        if (used === length) paths.push([...path]);
         return;
       }
-
-      for (const neighbor of this.getOutNeighbors(current)) {
-        if (!visited.has(neighbor)) {
-          visited.add(neighbor);
-          path.push(neighbor);
-          dfs(neighbor, path, visited);
-          path.pop();
-          visited.delete(neighbor);
-        }
+      for (const next of this.allowedOutNeighbors(current, allowed)) {
+        const remaining = distToTarget.get(next);
+        if (remaining === undefined || onPath.has(next)) continue;
+        if (used + 1 + remaining > length) continue;
+        onPath.add(next);
+        path.push(next);
+        dfs(next, path, onPath, length);
+        path.pop();
+        onPath.delete(next);
       }
     };
 
-    const visited = new Set<string>([fromId]);
-    dfs(fromId, [fromId], visited);
+    for (let length = shortest; length <= maxEdges; length++) {
+      if (paths.length >= maxPaths || steps > maxSteps) break;
+      dfs(fromId, [fromId], new Set<string>([fromId]), length);
+    }
 
-    return paths;
+    return { paths, truncated: paths.length >= maxPaths || steps > maxSteps };
+  }
+
+  /** Ancestors with no allowed incoming edge. */
+  findRootCauses(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    const allowed = edgePredicate(options);
+    return this.findAllAncestors(nodeId, options).filter(
+      (node) => this.allowedInEdges(node.id, allowed).length === 0
+    );
+  }
+
+  /** Descendants with no allowed outgoing edge. */
+  findUltimateEffects(nodeId: string, options?: TraversalOptions): CausalNode[] {
+    const allowed = edgePredicate(options);
+    return this.findAllDescendants(nodeId, options).filter(
+      (node) => this.allowedOutEdges(node.id, allowed).length === 0
+    );
   }
 
   /**
-   * Find root causes - ancestors with no incoming edges
+   * Relations and polarity along a path of node ids. A step whose allowed
+   * edges disagree in sign (e.g. both `increases` and `decreases`), or that
+   * only has unsigned relations (`modulates`, `mediates`), has unknown sign,
+   * and so does the whole path.
    */
-  findRootCauses(nodeId: string): CausalNode[] {
-    const ancestors = this.findAllAncestors(nodeId);
-    return ancestors.filter(node => this.getInDegree(node.id) === 0);
-  }
-
-  /**
-   * Find ultimate effects - descendants with no outgoing edges
-   */
-  findUltimateEffects(nodeId: string): CausalNode[] {
-    const descendants = this.findAllDescendants(nodeId);
-    return descendants.filter(node => this.getOutDegree(node.id) === 0);
+  explainPath(path: string[], options?: TraversalOptions): PathExplanation {
+    const allowed = edgePredicate(options);
+    const steps: PathStep[] = [];
+    for (let i = 0; i < path.length - 1; i++) {
+      const edges = this.allowedOutEdges(path[i], allowed).filter((e) => e.target === path[i + 1]);
+      const sign = stepSign(edges);
+      steps.push({
+        from: path[i],
+        to: path[i + 1],
+        relations: edges.map((e) => e.relationType),
+        polarity: signToPolarity(sign),
+      });
+    }
+    const polarity = signToPolarity(
+      chainSign(steps.map((s) => (s.polarity === 'positive' ? 1 : s.polarity === 'negative' ? -1 : 0)))
+    );
+    return { path, steps, polarity };
   }
 
   // ============ Triangle Detection (for Geometric Transformer) ============
@@ -741,9 +844,16 @@ export class CausalGraph {
    * Nodes adopt the label that most of their neighbors have
    * @param maxIterations - Maximum iterations (default 100)
    */
-  detectCommunities(maxIterations: number = 100): Community[] {
-    const nodes = this.getAllNodes();
+  detectCommunities(maxIterations: number = 100, seed: number = 42): Community[] {
+    // Sorted ids and a seeded shuffle make the result the same for the same
+    // graph, so communities (and their colours) do not change on recompute.
+    const byId = (a: CausalNode, b: CausalNode) => {
+      if (a.id === b.id) return 0;
+      return a.id < b.id ? -1 : 1;
+    };
+    const nodes = [...this.getAllNodes()].sort(byId);
     if (nodes.length === 0) return [];
+    const random = mulberry32(seed);
 
     // Initialize: each node in its own community
     const labels = new Map<string, number>();
@@ -757,8 +867,13 @@ export class CausalGraph {
       changed = false;
       iteration++;
 
-      // Process nodes in random order for better convergence
-      const shuffledNodes = [...nodes].sort(() => Math.random() - 0.5);
+      // Process nodes in a (seeded) random order for better convergence.
+      // Fisher-Yates: sorting with a random comparator is biased.
+      const shuffledNodes = [...nodes];
+      for (let i = shuffledNodes.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [shuffledNodes[i], shuffledNodes[j]] = [shuffledNodes[j], shuffledNodes[i]];
+      }
 
       for (const node of shuffledNodes) {
         const neighbors = this.getAllNeighbors(node.id);
@@ -771,13 +886,16 @@ export class CausalGraph {
           labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
         }
 
-        // Find the most frequent label
+        // Find the most frequent label. On a tie, keep the current label if it
+        // is among the best (avoids oscillation), else take the smallest.
+        const currentLabel = labels.get(node.id)!;
         let maxCount = 0;
-        let maxLabel = labels.get(node.id)!;
-        for (const [label, count] of labelCounts) {
-          if (count > maxCount) {
-            maxCount = count;
-            maxLabel = label;
+        for (const count of labelCounts.values()) maxCount = Math.max(maxCount, count);
+        let maxLabel = currentLabel;
+        if (labelCounts.get(currentLabel) !== maxCount) {
+          maxLabel = Infinity;
+          for (const [label, count] of labelCounts) {
+            if (count === maxCount && label < maxLabel) maxLabel = label;
           }
         }
 
@@ -992,6 +1110,16 @@ export class CausalGraph {
     this.adjacencyList.clear();
     this.reverseAdjacencyList.clear();
     this.edgeIndex.clear();
+  }
+
+  /**
+   * Return a new reference that shares this graph's storage, in O(1).
+   * State stores call it after a mutation so that subscribers and memos keyed
+   * on the graph reference see the change (Immer cannot track class
+   * instances). The previous reference stays usable and sees the same data.
+   */
+  withNewIdentity(): CausalGraph {
+    return Object.assign(Object.create(CausalGraph.prototype), this) as CausalGraph;
   }
 
   /**
