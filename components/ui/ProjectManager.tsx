@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 
 interface Project {
@@ -50,9 +50,13 @@ export function ProjectManager({ compact = false }: ProjectManagerProps) {
 
   const hasPipelineData = topics.length > 0 || triples.length > 0;
 
-  // Fetch projects
-  const applyProjects = useCallback((request: Promise<Project[]>, isCurrent: () => boolean = () => true) => {
-    request
+  // Fetch projects. Only the latest request may update the list: an older
+  // refresh that answers last is ignored, and so is any answer after unmount.
+  const latestRequest = useRef(0);
+  const loadProjects = useCallback(() => {
+    const request = ++latestRequest.current;
+    const isCurrent = () => latestRequest.current === request;
+    requestProjects()
       .then((list) => {
         if (!isCurrent()) return;
         setProjects(list);
@@ -70,17 +74,16 @@ export function ProjectManager({ compact = false }: ProjectManagerProps) {
 
   const fetchProjects = useCallback(() => {
     setIsLoading(true);
-    applyProjects(requestProjects());
-  }, [applyProjects]);
+    loadProjects();
+  }, [loadProjects]);
 
   // First load: isLoading starts true, state is only set once the request ends
   useEffect(() => {
-    let current = true;
-    applyProjects(requestProjects(), () => current);
+    loadProjects();
     return () => {
-      current = false;
+      latestRequest.current += 1;
     };
-  }, [applyProjects]);
+  }, [loadProjects]);
 
   // Create project
   const handleCreateProject = async () => {

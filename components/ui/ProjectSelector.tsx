@@ -3,7 +3,7 @@
 // DEMOCRITUS - Project Selector Component
 // Allows users to create, select, save, and load projects
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 
 interface Project {
@@ -43,7 +43,12 @@ export function ProjectSelector() {
 
   const hasData = topics.length > 0 || questions.length > 0 || statements.length > 0 || triples.length > 0;
 
-  const applyProjects = useCallback((isCurrent: () => boolean = () => true) => {
+  // Only the latest request may update the list: an older refresh that
+  // answers last is ignored, and so is any answer after unmount.
+  const latestRequest = useRef(0);
+  const fetchProjects = useCallback(() => {
+    const request = ++latestRequest.current;
+    const isCurrent = () => latestRequest.current === request;
     fetch('/api/projects')
       .then(async (response) => {
         if (!response.ok || !isCurrent()) return;
@@ -56,16 +61,13 @@ export function ProjectSelector() {
       });
   }, []);
 
-  const fetchProjects = useCallback(() => applyProjects(), [applyProjects]);
-
   // State is only set once the request ends, and not after unmount
   useEffect(() => {
-    let current = true;
-    applyProjects(() => current);
+    fetchProjects();
     return () => {
-      current = false;
+      latestRequest.current += 1;
     };
-  }, [applyProjects]);
+  }, [fetchProjects]);
 
   const handleCreateProject = async () => {
     if (!newProjectName.trim()) return;
