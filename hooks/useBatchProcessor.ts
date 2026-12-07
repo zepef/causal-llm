@@ -2,9 +2,12 @@
 // Run an LLM operation over many items: bounded concurrency (Settings),
 // real cancellation (in-flight requests are aborted), per-item errors, and a
 // stop on authentication errors, which every further item would repeat.
+// The batch is aborted when the pipeline data it works on is replaced (new
+// run, reset or project load), so its results never land in other data.
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { captureDataGeneration, usePipelineStore } from '@/stores/pipelineStore';
 import { runPool } from '@/lib/async/pool';
 import { errorMessage, isAbortError, isFatalError } from '@/lib/llm/client';
 
@@ -40,6 +43,10 @@ export function useBatchProcessor<T, R>() {
 
     const controller = new AbortController();
     controllerRef.current = controller;
+    const sameData = captureDataGeneration();
+    const stopWatching = usePipelineStore.subscribe(() => {
+      if (!sameData()) controller.abort();
+    });
     const concurrency = useSettingsStore.getState().llmConcurrency;
     const inFlight = new Set<string>();
     const errors: string[] = [];
@@ -66,6 +73,7 @@ export function useBatchProcessor<T, R>() {
         onSettled: (o) => {
           // Skipped and aborted items were not done: they stay out of the count.
           if (o.status === 'skipped' || (o.status === 'rejected' && isAbortError(o.error))) return;
+          if (!sameData()) return;
           completed++;
           if (o.status === 'fulfilled') {
             onItemComplete?.(o.item, o.value, o.index);
@@ -82,6 +90,8 @@ export function useBatchProcessor<T, R>() {
         },
       }
     );
+
+    stopWatching();
 
     const fatal = outcomes.find((o) => o.status === 'rejected' && isFatalError(o.error));
     const skipped = outcomes.filter((o) => o.status === 'skipped').length;

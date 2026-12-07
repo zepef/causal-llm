@@ -135,6 +135,32 @@ function buildGraph(data: { nodes: CausalNode[]; edges: CausalEdge[] }): CausalG
   return graph;
 }
 
+/**
+ * Clear what described the previous graph when the graph is replaced:
+ * selection, highlights, stats, query result, cycle filters and analytics.
+ * Domain and relation filters are kept only if the new graph still has them.
+ */
+function resetGraphDerivedState(state: Draft<GraphState>) {
+  state.selectedNodeId = null;
+  state.selectedEdgeId = null;
+  state.highlightedNodes.clear();
+  state.highlightedEdges.clear();
+  state.stats = null;
+  state.queryResult = null;
+  state.filteredNodeIds = null;
+  state.filteredEdgeIds = null;
+  state.analytics = null;
+  state.analyticsComputed = false;
+  const domain = state.filterByDomain;
+  if (domain && !state.graph.getAllNodes().some((n) => n.domain === domain)) {
+    state.filterByDomain = null;
+  }
+  const relation = state.filterByRelationType;
+  if (relation && !state.graph.getAllEdges().some((e) => e.relationType === relation)) {
+    state.filterByRelationType = null;
+  }
+}
+
 export const useGraphStore = create<GraphState>()(
   immer((set, get) => ({
     // Initial state
@@ -275,22 +301,14 @@ export const useGraphStore = create<GraphState>()(
       const graph = buildGraph(data);
       set((state) => {
         state.graph = graph;
-        state.selectedNodeId = null;
-        state.selectedEdgeId = null;
-        state.highlightedNodes.clear();
-        state.highlightedEdges.clear();
-        state.stats = null;
+        resetGraphDerivedState(state);
       });
     },
 
     clearGraph: () =>
       set((state) => {
         state.graph = new CausalGraph();
-        state.selectedNodeId = null;
-        state.selectedEdgeId = null;
-        state.highlightedNodes.clear();
-        state.highlightedEdges.clear();
-        state.stats = null;
+        resetGraphDerivedState(state);
       }),
 
     mergeGraph: (data) =>

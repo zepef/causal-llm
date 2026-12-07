@@ -4,7 +4,7 @@
 // input embeddings. Refinement always starts from the input (semantic)
 // embeddings, never from a previous refinement.
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
 import { useEmbeddingStore } from '@/stores/embeddingStore';
 import type { RefinementReport } from '@/lib/embeddings/transformer';
@@ -41,16 +41,26 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
   const [message, setMessage] = useState('');
   const [complexStats, setComplexStats] = useState<ComplexStats | null>(null);
   const [outcome, setOutcome] = useState<RefinementOutcome | null>(null);
+  // The graph the outcome describes: once the graph changes it no longer applies
+  const [outcomeGraph, setOutcomeGraph] = useState<unknown>(null);
   const [error, setError] = useState<string | null>(null);
 
   const graph = useGraphStore((state) => state.graph);
   const setEmbeddings = useEmbeddingStore((state) => state.setEmbeddings);
+  const controllerRef = useRef<AbortController | null>(null);
+
+  // Leaving the page cancels the request: its result would land in a global
+  // store the user may have changed meanwhile
+  useEffect(() => () => controllerRef.current?.abort(), []);
 
   const processEmbeddings = useCallback(async (): Promise<RefinementOutcome | null> => {
     setIsProcessing(true);
     setProgress(10);
     setMessage('Training on this graph (held-out link prediction)...');
     setError(null);
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
 
     try {
       const nodes = graph.getAllNodes();
@@ -80,11 +90,18 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
           })),
           embeddings: inputs,
         }),
+        signal: controller.signal,
       });
       const result = await response.json().catch(() => null);
       if (result?.complexStats) setComplexStats(result.complexStats);
       if (!response.ok || !result?.success) {
         throw new Error(result?.error ?? `HTTP ${response.status}`);
+      }
+
+      // The graph was replaced or edited (import, pipeline reload) while the
+      // server trained: these vectors belong to the old one
+      if (useGraphStore.getState().graph !== graph) {
+        throw new Error('The graph changed during refinement. Run it again.');
       }
 
       const report = result.report as RefinementReport;
@@ -102,14 +119,17 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
 
       const next = { report, applied };
       setOutcome(next);
+      setOutcomeGraph(graph);
       setProgress(100);
       setMessage(applied ? 'Refined embeddings applied' : 'No improvement: input embeddings kept');
       return next;
     } catch (err) {
+      if (controller.signal.aborted) return null;
       setError((err as Error).message);
       setMessage('Failed');
       return null;
     } finally {
+      if (controllerRef.current === controller) controllerRef.current = null;
       setIsProcessing(false);
     }
   }, [graph, setEmbeddings]);
@@ -128,6 +148,7 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
     setError(null);
     setComplexStats(null);
     setOutcome(null);
+    setOutcomeGraph(null);
   }, []);
 
   return {
@@ -135,7 +156,7 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
     progress,
     message,
     complexStats,
-    outcome,
+    outcome: outcomeGraph === graph ? outcome : null,
     error,
     processEmbeddings,
     revertToInput,

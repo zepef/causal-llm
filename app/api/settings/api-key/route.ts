@@ -27,6 +27,11 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(status(getUserApiKey(request)));
 }
 
+function isHttpsRequest(request: NextRequest): boolean {
+  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0].trim().toLowerCase();
+  return (forwardedProto ?? request.nextUrl.protocol.replace(/:$/, '')) === 'https';
+}
+
 function crossOriginResponse() {
   return NextResponse.json({ error: 'Cross-origin requests are not allowed' }, { status: 403 });
 }
@@ -57,7 +62,9 @@ export async function POST(request: NextRequest) {
   response.cookies.set(API_KEY_COOKIE, apiKey, {
     httpOnly: true,
     sameSite: 'strict',
-    secure: process.env.NODE_ENV === 'production',
+    // Secure only over HTTPS: a browser drops a Secure cookie sent over plain
+    // HTTP (other than localhost), and the key would silently not be saved
+    secure: isHttpsRequest(request),
     path: '/api',
     maxAge: API_KEY_COOKIE_MAX_AGE,
   });

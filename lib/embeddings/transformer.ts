@@ -438,17 +438,23 @@ export async function trainAndRefine(
       return auc(pos, neg);
     });
 
+  // Disposed in finally, so a failure mid-training (e.g. an allocation error)
+  // does not leave them in the tfjs engine for the life of the server
+  let optimizer: tf.Optimizer | null = null;
+  let trSel: readonly tf.Tensor2D[] = [];
+  let negSel: readonly tf.Tensor2D[] = [];
+
   try {
     const untrained = evaluate(train);
-    const optimizer = tf.train.adam(cfg.learningRate);
+    optimizer = tf.train.adam(cfg.learningRate);
     const [trS, trT] = unpair(trainPairs);
-    const trSel = [oneHot(trS, n), oneHot(trT, n)] as const;
+    trSel = [oneHot(trS, n), oneHot(trT, n)];
     let finalLoss = NaN;
 
     for (let epoch = 0; epoch < cfg.epochs; epoch++) {
       // Fresh negatives each epoch; held-out pairs are never used as negatives.
       const [ns, nt] = sampleNegatives(trS.length, linked);
-      const negSel = [oneHot(ns, n), oneHot(nt, n)] as const;
+      negSel = [oneHot(ns, n), oneHot(nt, n)];
       const loss = optimizer.minimize(() => {
         const z = model.encode(x, train);
         const logits = tf.concat([model.score(z, trSel[0], trSel[1]), model.score(z, negSel[0], negSel[1])]);
@@ -458,13 +464,18 @@ export async function trainAndRefine(
       finalLoss = (await loss!.data())[0];
       loss!.dispose();
       negSel.forEach((t) => t.dispose());
+      negSel = [];
       if (epoch % 10 === 0 || epoch === cfg.epochs - 1) {
         onProgress?.((epoch + 1) / cfg.epochs, `Training: epoch ${epoch + 1}/${cfg.epochs}, loss ${finalLoss.toFixed(3)}`);
-        await new Promise((resolve) => setTimeout(resolve, 0)); // let progress / other requests through
       }
+      // Training is synchronous on the CPU backend: yield every epoch so the
+      // server keeps answering other requests
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
     optimizer.dispose();
+    optimizer = null;
     trSel.forEach((t) => t.dispose());
+    trSel = [];
 
     const trained = evaluate(train);
 
@@ -491,6 +502,9 @@ export async function trainAndRefine(
       },
     };
   } finally {
+    optimizer?.dispose();
+    trSel.forEach((t) => t.dispose());
+    negSel.forEach((t) => t.dispose());
     model.dispose();
     x.dispose();
     disposePrepared(train);

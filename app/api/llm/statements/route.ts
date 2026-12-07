@@ -40,8 +40,8 @@ export async function POST(request: NextRequest) {
     });
 
     // Add IDs to statements
-    const statementsWithMetadata = response.statements.map((statement, index) => ({
-      id: `statement-${Date.now()}-${index}`,
+    const statementsWithMetadata = response.statements.map((statement) => ({
+      id: `statement-${crypto.randomUUID()}`,
       ...statement,
       questionId,
       question,

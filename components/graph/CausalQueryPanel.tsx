@@ -128,7 +128,8 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
         queryUltimateEffects(selectedNodeId, options);
         break;
       case 'path':
-        if (targetNodeId) {
+        // A node is not a cause of itself: a 0-step "path" has no polarity
+        if (targetNodeId && targetNodeId !== selectedNodeId) {
           queryPath(selectedNodeId, targetNodeId, options);
         }
         break;
@@ -338,8 +339,12 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
           ))}
         </select>
 
+        {targetNodeId && targetNodeId === selectedNodeId && (
+          <p className="text-xs text-gray-400 mb-2">Choose a target other than the selected node.</p>
+        )}
+
         {/* Path summary */}
-        {selectedNode && targetNode && (
+        {selectedNode && targetNode && targetNodeId !== selectedNodeId && (
           <div className="bg-gray-800 rounded p-2 mb-2">
             <div className="flex items-center gap-2 text-xs">
               <span className="text-blue-400 font-medium truncate max-w-[80px]" title={selectedNode.label}>
@@ -355,7 +360,7 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
 
         <button
           onClick={() => handleQuery('path')}
-          disabled={!selectedNodeId || !targetNodeId}
+          disabled={!selectedNodeId || !targetNodeId || targetNodeId === selectedNodeId}
           className="w-full px-3 py-2 bg-yellow-600 text-white rounded text-xs font-medium hover:bg-yellow-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           Find Paths (up to 10 nodes)

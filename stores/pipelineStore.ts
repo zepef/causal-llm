@@ -259,6 +259,9 @@ export const usePipelineStore = create<PipelineState>()(
           state.isLoading = false;
           state.projectId = projectId;
           state.dataGeneration += 1;
+          // A run on the replaced data stops writing (see dataGeneration) and
+          // leaves isRunning to whoever replaced its data
+          state.isRunning = false;
           state.topics = pipeline.topics;
           state.questions = pipeline.questions;
           state.statements = pipeline.statements;
@@ -307,3 +310,13 @@ export const usePipelineProgress = () => {
     },
   };
 };
+
+/**
+ * Remember the current pipeline data: the returned check turns false once
+ * the data is replaced (new run, reset, project load), so a request started
+ * before that does not add its results to the new data.
+ */
+export function captureDataGeneration(): () => boolean {
+  const generation = usePipelineStore.getState().dataGeneration;
+  return () => usePipelineStore.getState().dataGeneration === generation;
+}

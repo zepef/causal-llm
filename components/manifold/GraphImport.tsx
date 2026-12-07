@@ -33,8 +33,13 @@ export function GraphImport() {
     // Validate before touching the stores: the parsers pass through duplicate
     // ids, dangling edges and non-string fields, which made loadGraph throw
     // halfway through and left a wiped, half-loaded graph.
-    const { nodes, edges, skippedNodes, skippedEdges } = sanitizeGraphData(rawNodes, rawEdges);
-    if (nodes.length === 0) {
+    // A merge may also link imported nodes to nodes already in the graph.
+    const existingNodeIds =
+      importMode === 'merge'
+        ? new Set(useGraphStore.getState().graph.getAllNodes().map((n) => n.id))
+        : undefined;
+    const { nodes, edges, skippedNodes, skippedEdges } = sanitizeGraphData(rawNodes, rawEdges, existingNodeIds);
+    if (nodes.length === 0 && (importMode === 'replace' || edges.length === 0)) {
       throw new Error('No valid nodes found in the imported file');
     }
 
@@ -74,11 +79,18 @@ export function GraphImport() {
       }
     }
 
-    if (embeddingsList.length > 0) {
-      setEmbeddings(embeddingsList);
-    }
-    if (projections.size > 0) {
-      setUMAP3D(projections);
+    if (importMode === 'replace') {
+      if (embeddingsList.length > 0) setEmbeddings(embeddingsList);
+      if (projections.size > 0) setUMAP3D(projections);
+    } else {
+      // Merge: keep the vectors and positions already computed, and add those
+      // of the new nodes only (as mergeGraph keeps existing nodes)
+      const current = useEmbeddingStore.getState();
+      const added = embeddingsList.filter((e) => !current.embeddings.has(e.conceptId));
+      if (added.length > 0) setEmbeddings([...current.embeddings.values(), ...added]);
+      const merged = new Map(current.umap3dProjections);
+      for (const [id, position] of projections) if (!merged.has(id)) merged.set(id, position);
+      if (merged.size > current.umap3dProjections.size) setUMAP3D(merged);
     }
 
     const skipped = skippedNodes + skippedEdges > 0

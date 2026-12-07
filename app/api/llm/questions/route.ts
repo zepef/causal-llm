@@ -41,8 +41,8 @@ export async function POST(request: NextRequest) {
     });
 
     // Add IDs to questions
-    const questionsWithMetadata = response.questions.map((question, index) => ({
-      id: `question-${Date.now()}-${index}`,
+    const questionsWithMetadata = response.questions.map((question) => ({
+      id: `question-${crypto.randomUUID()}`,
       ...question,
       topicId,
       topic,

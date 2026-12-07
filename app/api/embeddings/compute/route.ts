@@ -19,6 +19,11 @@ export const runtime = 'nodejs';
 // Training runs on the CPU backend: ~2 s for 30 nodes, ~20 s for 80 nodes / 550 edges.
 export const maxDuration = 120;
 
+// The transformer gathers and scatters with dense [edges x nodes] matrices
+// (see lib/embeddings/transformer.ts), about ten of them: memory and time grow
+// with edges x nodes. 5M keeps the buffers to a few hundred MB.
+const MAX_EDGE_NODE_PRODUCT = 5_000_000;
+
 const ComputeRequestSchema = z.object({
   nodes: z
     .array(
@@ -95,6 +100,16 @@ export async function POST(request: NextRequest): Promise<NextResponse<ComputeRe
     }
 
     const { nodes, edges, embeddings, config } = parseResult.data;
+
+    if (nodes.length * edges.length > MAX_EDGE_NODE_PRODUCT) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Graph too large to refine (${nodes.length} nodes x ${edges.length} edges; at most ${MAX_EDGE_NODE_PRODUCT.toLocaleString('en-US')})`,
+        },
+        { status: 413 }
+      );
+    }
 
     // Validate that we have embeddings for all nodes
     for (const node of nodes) {

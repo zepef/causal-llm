@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { usePipelineStore } from '@/stores/pipelineStore';
+import { usePipelineStore, captureDataGeneration } from '@/stores/pipelineStore';
 import { useHasApiKey } from '@/stores/settingsStore';
 import { generateStatements } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
@@ -70,10 +70,12 @@ export default function StatementsPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const newStatements = await generateStatementsForQuestion(
         manualQuestion.trim(),
         `manual-${Date.now()}`
       );
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
       addStatements(newStatements);
       setManualQuestion('');
     } catch (err) {
@@ -89,7 +91,9 @@ export default function StatementsPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const newStatements = await generateStatementsForQuestion(questionText, questionId);
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
       addStatements(newStatements);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate statements');
@@ -107,11 +111,13 @@ export default function StatementsPage() {
 
     const selectedQuestions = pipelineQuestions.filter(q => selectedQuestionIds.has(q.id));
 
+    const sameData = captureDataGeneration();
     const failures: string[] = [];
     for (const question of selectedQuestions) {
       try {
         setGeneratingQuestionId(question.id);
         const newStatements = await generateStatementsForQuestion(question.text, question.id);
+        if (!sameData()) break; // the pipeline data was replaced meanwhile
         addStatements(newStatements);
       } catch (err) {
         failures.push(`${question.text.slice(0, 60)}: ${errorMessage(err)}`);

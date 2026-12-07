@@ -50,6 +50,42 @@ describe('Basic auth (APP_PASSWORD)', () => {
     expect(allowed.status).toBe(200);
     expect(allowed.headers.get('x-middleware-next')).toBe('1');
   });
+
+  it('refuses cross-site state-changing requests even with cached credentials', () => {
+    vi.stubEnv('APP_PASSWORD', 'pw');
+    const authorization = basic('democritus', 'pw');
+    const crossSite = proxy(
+      new NextRequest('http://localhost/api/llm/topics', {
+        method: 'POST',
+        headers: { authorization, origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(crossSite.status).toBe(403);
+
+    const sameSite = proxy(
+      new NextRequest('http://localhost/api/llm/topics', {
+        method: 'POST',
+        headers: { authorization, origin: 'http://localhost', 'sec-fetch-site': 'same-origin' },
+      })
+    );
+    expect(sameSite.headers.get('x-middleware-next')).toBe('1');
+
+    // Reads stay possible, and the check also applies without a password
+    const read = proxy(
+      new NextRequest('http://localhost/api/projects', {
+        headers: { authorization, origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(read.headers.get('x-middleware-next')).toBe('1');
+    vi.stubEnv('APP_PASSWORD', '');
+    const open = proxy(
+      new NextRequest('http://localhost/api/projects', {
+        method: 'DELETE',
+        headers: { origin: 'https://evil.example' },
+      })
+    );
+    expect(open.status).toBe(403);
+  });
 });
 
 describe('server API key fallback', () => {

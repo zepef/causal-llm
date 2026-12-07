@@ -49,7 +49,8 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('Embedding generation failed:', error);
     return NextResponse.json(
-      { error: 'Embedding model unavailable', details: String(error) },
+      // The error itself is only logged: its text can carry server paths
+      { error: 'Embedding model unavailable' },
       { status: 503 }
     );
   }

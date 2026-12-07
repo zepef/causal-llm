@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useMemo } from 'react';
-import { usePipelineStore } from '@/stores/pipelineStore';
+import { usePipelineStore, captureDataGeneration } from '@/stores/pipelineStore';
 import { extractTriples, type ExtractedConcept, type ExtractedTriple } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
 import { normalizeConceptName } from '@/lib/graph/CausalGraph';
@@ -103,10 +103,12 @@ export default function TriplesPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const result = await extractTriplesForStatement(
         manualStatement.trim(),
         `manual-${Date.now()}`
       );
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
       addTriples(result.triples.map(t => ({
         source: t.source,
         relation: t.relation,
@@ -128,7 +130,9 @@ export default function TriplesPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const result = await extractTriplesForStatement(statementText, statementId);
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
       addTriples(result.triples.map(t => ({
         source: t.source,
         relation: t.relation,
@@ -152,11 +156,13 @@ export default function TriplesPage() {
 
     const selectedStatements = pipelineStatements.filter(s => selectedStatementIds.has(s.id));
 
+    const sameData = captureDataGeneration();
     const failures: string[] = [];
     for (const statement of selectedStatements) {
       try {
         setExtractingStatementId(statement.id);
         const result = await extractTriplesForStatement(statement.text, statement.id);
+        if (!sameData()) break; // the pipeline data was replaced meanwhile
         addTriples(result.triples.map(t => ({
           source: t.source,
           relation: t.relation,

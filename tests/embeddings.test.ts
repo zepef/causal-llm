@@ -48,7 +48,8 @@ describe('POST /api/embeddings/generate (embedder mocked)', () => {
 
     const res = await POST(post({ concepts: [{ id: 'a', label: 'x' }] }));
     expect(res.status).toBe(503);
-    expect((await res.json()).details).toMatch(/fetch failed/);
+    // The error text stays in the server log
+    expect(await res.json()).toEqual({ error: 'Embedding model unavailable' });
   });
 
   it('validates the request', async () => {

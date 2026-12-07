@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { usePipelineStore } from '@/stores/pipelineStore';
+import { usePipelineStore, captureDataGeneration } from '@/stores/pipelineStore';
 import { useHasApiKey } from '@/stores/settingsStore';
 import { generateQuestions } from '@/lib/llm/api';
 import { errorMessage } from '@/lib/llm/client';
@@ -65,10 +65,12 @@ export default function QuestionsPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const newQuestions = await generateQuestionsForTopic(
         manualTopic.trim(),
         `manual-${Date.now()}`
       );
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
       addQuestions(newQuestions);
       setManualTopic('');
     } catch (err) {
@@ -84,7 +86,9 @@ export default function QuestionsPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const newQuestions = await generateQuestionsForTopic(topicName, topicId);
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
       addQuestions(newQuestions);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate questions');
@@ -102,11 +106,13 @@ export default function QuestionsPage() {
 
     const selectedTopics = pipelineTopics.filter(t => selectedTopicIds.has(t.id));
 
+    const sameData = captureDataGeneration();
     const failures: string[] = [];
     for (const topic of selectedTopics) {
       try {
         setGeneratingTopicId(topic.id);
         const newQuestions = await generateQuestionsForTopic(topic.name, topic.id);
+        if (!sameData()) break; // the pipeline data was replaced meanwhile
         addQuestions(newQuestions);
       } catch (err) {
         failures.push(`${topic.name}: ${errorMessage(err)}`);

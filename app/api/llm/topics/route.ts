@@ -49,8 +49,8 @@ export async function POST(request: NextRequest) {
     });
 
     // Add IDs and depth to subtopics
-    const subtopicsWithMetadata = response.subtopics.map((subtopic, index) => ({
-      id: `topic-${Date.now()}-${index}`,
+    const subtopicsWithMetadata = response.subtopics.map((subtopic) => ({
+      id: `topic-${crypto.randomUUID()}`,
       ...subtopic,
       depth: depth + 1,
       parentTopic: topic,

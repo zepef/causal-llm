@@ -426,7 +426,8 @@ export default function ManifoldPage() {
 
         {refinement && !isTransformerProcessing && (() => {
           const r = refinement.report;
-          const pct = (x: number) => x.toFixed(2);
+          // NaN (no negative pair to compare with) arrives as null in JSON
+          const pct = (x: number | null) => (typeof x === 'number' && Number.isFinite(x) ? x.toFixed(2) : 'n/a');
           return (
             <div
               className={`rounded-lg border px-4 py-2 text-sm ${

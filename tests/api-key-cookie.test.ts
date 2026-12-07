@@ -39,6 +39,14 @@ describe('API key cookie route', () => {
     const cookie = res.cookies.get('democritus_api_key');
     expect(cookie?.value).toBe('sk-ant-secret-1234');
     expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'strict', path: '/api' });
+    // Plain HTTP: a Secure cookie would be dropped by the browser
+    expect(cookie?.secure).toBeFalsy();
+
+    listMock.mockResolvedValueOnce({ data: [] });
+    const https = await POST(
+      request('POST', { apiKey: 'sk-ant-secret-1234' }, undefined, { 'X-Forwarded-Proto': 'https' })
+    );
+    expect(https.cookies.get('democritus_api_key')?.secure).toBe(true);
   });
 
   it('rejects a key Anthropic refuses, and malformed input, without setting a cookie', async () => {

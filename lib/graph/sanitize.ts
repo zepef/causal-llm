@@ -42,9 +42,14 @@ function plainObject(value: unknown): Record<string, unknown> | undefined {
 /**
  * Keep the first node for each id, drop nodes without an id, and drop edges
  * whose endpoints are unknown. Edge ids that are missing or repeated are
- * replaced with a unique generated id.
+ * replaced with a unique generated id. existingNodeIds are nodes already in
+ * the graph a merge goes into: edges may point at them too.
  */
-export function sanitizeGraphData(rawNodes: unknown[], rawEdges: unknown[]): SanitizedGraph {
+export function sanitizeGraphData(
+  rawNodes: unknown[],
+  rawEdges: unknown[],
+  existingNodeIds: ReadonlySet<string> = new Set()
+): SanitizedGraph {
   const nodes: CausalNode[] = [];
   const nodeIds = new Set<string>();
   let skippedNodes = 0;
@@ -81,7 +86,8 @@ export function sanitizeGraphData(rawNodes: unknown[], rawEdges: unknown[]): San
     const e = plainObject(raw);
     const source = optionalString(e?.source)?.trim();
     const target = optionalString(e?.target)?.trim();
-    if (!e || !source || !target || !nodeIds.has(source) || !nodeIds.has(target)) {
+    const known = (id: string) => nodeIds.has(id) || existingNodeIds.has(id);
+    if (!e || !source || !target || !known(source) || !known(target)) {
       skippedEdges++;
       continue;
     }
