@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
-import { useEmbeddingStore } from '@/stores/embeddingStore';
+import { hasRefinedVectors, useEmbeddingStore } from '@/stores/embeddingStore';
 import type { SerializedGraph, CausalNode } from '@/types/graph';
 
 export function GraphExport() {
@@ -11,6 +11,7 @@ export function GraphExport() {
   const graph = useGraphStore((state) => state.graph);
   const umap3dProjections = useEmbeddingStore((state) => state.umap3dProjections);
   const embeddings = useEmbeddingStore((state) => state.embeddings);
+  const embeddingModel = useEmbeddingStore((state) => state.embeddingModel);
 
   const nodeCount = graph.getNodeCount();
   const edgeCount = graph.getEdgeCount();
@@ -32,15 +33,20 @@ export function GraphExport() {
         embedding: embeddings.get(node.id)?.vector,
       }));
 
+      const createdAt = new Date().toISOString();
       const data: SerializedGraph = {
         version: '1.0',
         nodes: enhancedNodes,
         edges,
         metadata: {
-          createdAt: new Date().toISOString(),
+          createdAt,
           nodeCount,
           edgeCount,
           domains: [...new Set(nodes.map((n) => n.domain).filter(Boolean))] as string[],
+          // Each refinement is a vector space of its own: label it as such
+          embeddingModel: hasRefinedVectors({ embeddings })
+            ? `geometric-transformer ${createdAt}`
+            : embeddingModel ?? undefined,
         },
       };
 

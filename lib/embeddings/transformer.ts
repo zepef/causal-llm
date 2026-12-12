@@ -125,6 +125,41 @@ function cosine(a: number[], b: number[]): number {
   return dot / (Math.sqrt(na * nb) || 1);
 }
 
+/**
+ * Negative pairs (keys s * n + t of nodes that are not linked) for evaluation,
+ * fixed once, and for training, drawn anew at each call. Training never sees
+ * an evaluation pair: a model taught that these very pairs are not links would
+ * score them low from memory, and its AUC would overstate what it learned.
+ * Evaluation takes at most half of the unlinked pairs, so a dense graph still
+ * has negatives to train on.
+ */
+export function createNegativeSampler(
+  n: number,
+  linked: ReadonlySet<number>,
+  evaluationCount: number,
+  rand: () => number
+): { evaluation: number[]; training: (count: number) => number[] } {
+  // Hands random unlinked pairs to `take` until it returns false (has enough)
+  const draw = (tries: number, take: (key: number) => boolean): void => {
+    for (let i = 0; i < tries; i++) {
+      const a = Math.floor(rand() * n);
+      const b = Math.floor(rand() * n);
+      if (a !== b && !linked.has(a * n + b) && !take(a * n + b)) return;
+    }
+  };
+  const unlinked = n * (n - 1) - linked.size;
+  const target = Math.min(evaluationCount, Math.floor(unlinked / 2));
+  const evaluation = new Set<number>();
+  if (target > 0) draw(target * 50, (key) => evaluation.add(key).size < target);
+
+  const training = (count: number): number[] => {
+    const keys: number[] = [];
+    draw(count * 50, (key) => evaluation.has(key) || keys.push(key) < count);
+    return keys;
+  };
+  return { evaluation: [...evaluation], training };
+}
+
 interface IndexedEdge {
   s: number;
   t: number;
@@ -401,24 +436,12 @@ export async function trainAndRefine(
   const fullTriangles = capTriangles(findTriangles(ids.length, all));
 
   const n = ids.length;
-  const sampleNegatives = (count: number, avoid: Set<number>): [number[], number[]] => {
-    const s: number[] = [];
-    const t: number[] = [];
-    for (let guard = 0; s.length < count && guard < count * 50; guard++) {
-      const a = Math.floor(rand() * n);
-      const b = Math.floor(rand() * n);
-      if (a !== b && !avoid.has(pairKey(a, b))) {
-        s.push(a);
-        t.push(b);
-      }
-    }
-    return [s, t];
-  };
+  const negatives = createNegativeSampler(n, linked, nTest * 5, rand);
   const unpair = (keys: number[]): [number[], number[]] => [keys.map((k) => Math.floor(k / n)), keys.map((k) => k % n)];
 
   // Fixed evaluation set: held-out links vs pairs that are not linked at all.
   const [testS, testT] = unpair([...testPairs]);
-  const [negS, negT] = sampleNegatives(testS.length * 5, linked);
+  const [negS, negT] = unpair(negatives.evaluation);
 
   const inputCosine = auc(
     testS.map((s, i) => cosine(X[s], X[testT[i]])),
@@ -452,8 +475,8 @@ export async function trainAndRefine(
     let finalLoss = NaN;
 
     for (let epoch = 0; epoch < cfg.epochs; epoch++) {
-      // Fresh negatives each epoch; held-out pairs are never used as negatives.
-      const [ns, nt] = sampleNegatives(trS.length, linked);
+      // Fresh negatives each epoch, never a held-out pair nor an evaluation negative.
+      const [ns, nt] = unpair(negatives.training(trS.length));
       negSel = [oneHot(ns, n), oneHot(nt, n)];
       const loss = optimizer.minimize(() => {
         const z = model.encode(x, train);

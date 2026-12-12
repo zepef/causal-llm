@@ -59,6 +59,7 @@ export default function ManifoldPage() {
     complexStats,
     error: transformerError,
     outcome: refinement,
+    refinedInUse,
     processEmbeddings,
     revertToInput,
   } = useGeometricTransformer();
@@ -191,9 +192,11 @@ export default function ManifoldPage() {
 
     // Generate embeddings
     let embeddings;
+    let embeddingModel = 'placeholder';
     try {
       const result = await generateSemanticEmbeddings(nodes);
       embeddings = result.embeddings;
+      embeddingModel = result.model;
       setEmbeddingSource({ kind: 'semantic', detail: result.model });
     } catch (error) {
       console.error('Semantic embedding failed, using placeholder vectors:', error);
@@ -211,7 +214,7 @@ export default function ManifoldPage() {
 
     // Load into stores
     loadGraph({ nodes, edges });
-    setEmbeddings(embeddings);
+    setEmbeddings(embeddings, embeddingModel);
 
     // Compute UMAP
     setTimeout(() => {
@@ -258,7 +261,7 @@ export default function ManifoldPage() {
 
     // Load into stores
     loadGraph({ nodes, edges });
-    setEmbeddings(embeddings);
+    setEmbeddings(embeddings, 'synthetic');
     setEmbeddingSource({ kind: 'synthetic', detail: 'random clusters and random edges' });
 
     // Compute UMAP
@@ -459,6 +462,21 @@ export default function ManifoldPage() {
           );
         })()}
 
+        {/* The report describes another graph or is gone, but its vectors are still shown */}
+        {refinedInUse && !refinement && !isTransformerProcessing && (
+          <div className="rounded-lg border border-amber-700 bg-amber-950/60 px-4 py-2 text-sm text-amber-200">
+            Embeddings refined by a Geometric Transformer are in use. The graph may have changed since
+            that training: refine again, or go back.
+            <button
+              onClick={handleRevert}
+              disabled={isComputing}
+              className="ml-3 underline hover:text-white disabled:opacity-50"
+            >
+              Back to semantic embeddings
+            </button>
+          </div>
+        )}
+
         {transformerError && (
           <div className="bg-red-900/30 border border-red-700 rounded-lg p-3">
             <span className="text-sm text-red-400">{transformerError}</span>
@@ -611,7 +629,7 @@ export default function ManifoldPage() {
 
             {/* Graph Import/Export */}
             <div className="grid grid-cols-2 gap-3">
-              <GraphImport />
+              <GraphImport onNeedsProjection={handleComputeUMAP} />
               <GraphExport />
             </div>
           </>

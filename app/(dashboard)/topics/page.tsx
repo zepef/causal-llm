@@ -1,13 +1,19 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { usePipelineStore } from '@/stores/pipelineStore';
+import { usePipelineStore, captureDataGeneration } from '@/stores/pipelineStore';
 import { expandTopic as expandTopicApi, toTopicNodes } from '@/lib/llm/api';
 import type { TopicNode } from '@/types/graph';
 
 export default function TopicsPage() {
   const [rootTopic, setRootTopic] = useState('');
-  const [topics, setTopics] = useState<TopicNode[]>([]);
+  // The tree belongs to the pipeline data it was saved into: once that data is
+  // replaced (project load, reset), expanding it would add topics to the new one
+  const dataGeneration = usePipelineStore((state) => state.dataGeneration);
+  const [tree, setTree] = useState<{ generation: number; topics: TopicNode[] }>({ generation: 0, topics: [] });
+  const topics = tree.generation === dataGeneration ? tree.topics : [];
+  const updateTree = (topicId: string, updater: (topic: TopicNode) => TopicNode) =>
+    setTree((prev) => ({ ...prev, topics: updateTopicTree(prev.topics, topicId, updater) }));
   const [isLoading, setIsLoading] = useState(false);
   const [expandingId, setExpandingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -36,8 +42,10 @@ export default function TopicsPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const rootId = `root-${Date.now()}`;
       const children = await expandTopic(rootTopic.trim(), 0, rootId);
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
 
       const rootNode: TopicNode = {
         id: rootId,
@@ -51,7 +59,7 @@ export default function TopicsPage() {
         questionCount: 0,
       };
 
-      setTopics([rootNode]);
+      setTree({ generation: usePipelineStore.getState().dataGeneration, topics: [rootNode] });
 
       // Add to pipeline store
       addTopics([rootNode, ...children]);
@@ -64,10 +72,10 @@ export default function TopicsPage() {
 
   // Toggle expand/collapse
   const toggleExpand = (topicId: string) => {
-    setTopics(prev => updateTopicTree(prev, topicId, (topic) => ({
+    updateTree(topicId, (topic) => ({
       ...topic,
       expanded: !topic.expanded,
-    })));
+    }));
   };
 
   // Expand a child topic (fetch its children)
@@ -82,13 +90,15 @@ export default function TopicsPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const children = await expandTopic(topic.name, topic.depth, topic.id);
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
 
-      setTopics(prev => updateTopicTree(prev, topic.id, (t) => ({
+      updateTree(topic.id, (t) => ({
         ...t,
         children,
         expanded: true,
-      })));
+      }));
 
       // Add to pipeline store
       addTopics(children);

@@ -5,6 +5,7 @@
 
 import { useState, useMemo, useCallback } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
+import { visibleIds } from '@/lib/graph/visibility';
 
 interface FilterState {
   domains: Set<string>;
@@ -72,49 +73,37 @@ export function VisualizationFilters({ onFiltersChange }: VisualizationFiltersPr
     };
   }, [graph]);
 
-  // Filter state
-  const [selectedDomains, setSelectedDomains] = useState<Set<string>>(new Set(domains));
-  const [selectedRelations, setSelectedRelations] = useState<Set<string>>(new Set(relations));
+  // Filter state: what the user unchecked, so that domains and relations the
+  // graph gains later (load, import) start out selected
+  const [hiddenDomains, setHiddenDomains] = useState<ReadonlySet<string>>(new Set());
+  const [hiddenRelations, setHiddenRelations] = useState<ReadonlySet<string>>(new Set());
+  const selectedDomains = useMemo(() => new Set(domains.filter((d) => !hiddenDomains.has(d))), [domains, hiddenDomains]);
+  const selectedRelations = useMemo(
+    () => new Set(relations.filter((r) => !hiddenRelations.has(r))),
+    [relations, hiddenRelations]
+  );
   const [minConfidence, setMinConfidence] = useState(0);
 
   // Update filters when selections change
   const applyFilters = useCallback(() => {
-    const nodes = graph.getAllNodes();
-    const edges = graph.getAllEdges();
-
-    // Filter nodes by domain
-    const visibleNodeIds = new Set<string>();
-    nodes.forEach((node) => {
-      if (!node.domain || selectedDomains.has(node.domain)) {
-        visibleNodeIds.add(node.id);
-      }
+    const { nodeIds, edgeIds } = visibleIds(graph.getAllNodes(), graph.getAllEdges(), {
+      hiddenDomains,
+      hiddenRelations,
+      minConfidence,
     });
-
-    // Filter edges by relation type and confidence
-    const visibleEdgeIds = new Set<string>();
-    edges.forEach((edge) => {
-      const relationMatch = selectedRelations.has(edge.relationType);
-      const confidenceMatch = (edge.confidence || 1) >= minConfidence;
-      const nodeMatch = visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target);
-
-      if (relationMatch && confidenceMatch && nodeMatch) {
-        visibleEdgeIds.add(edge.id);
-      }
-    });
-
-    setFilteredNodeIds(visibleNodeIds);
-    setFilteredEdgeIds(visibleEdgeIds);
+    setFilteredNodeIds(nodeIds);
+    setFilteredEdgeIds(edgeIds);
 
     onFiltersChange?.({
       domains: selectedDomains,
       relations: selectedRelations,
       minConfidence,
     });
-  }, [graph, selectedDomains, selectedRelations, minConfidence, setFilteredNodeIds, setFilteredEdgeIds, onFiltersChange]);
+  }, [graph, hiddenDomains, hiddenRelations, selectedDomains, selectedRelations, minConfidence, setFilteredNodeIds, setFilteredEdgeIds, onFiltersChange]);
 
   // Toggle domain
   const toggleDomain = (domain: string) => {
-    setSelectedDomains((prev) => {
+    setHiddenDomains((prev) => {
       const next = new Set(prev);
       if (next.has(domain)) {
         next.delete(domain);
@@ -127,7 +116,7 @@ export function VisualizationFilters({ onFiltersChange }: VisualizationFiltersPr
 
   // Toggle relation
   const toggleRelation = (relation: string) => {
-    setSelectedRelations((prev) => {
+    setHiddenRelations((prev) => {
       const next = new Set(prev);
       if (next.has(relation)) {
         next.delete(relation);
@@ -139,15 +128,15 @@ export function VisualizationFilters({ onFiltersChange }: VisualizationFiltersPr
   };
 
   // Select all / none helpers
-  const selectAllDomains = () => setSelectedDomains(new Set(domains));
-  const selectNoDomains = () => setSelectedDomains(new Set());
-  const selectAllRelations = () => setSelectedRelations(new Set(relations));
-  const selectNoRelations = () => setSelectedRelations(new Set());
+  const selectAllDomains = () => setHiddenDomains(new Set());
+  const selectNoDomains = () => setHiddenDomains(new Set(domains));
+  const selectAllRelations = () => setHiddenRelations(new Set());
+  const selectNoRelations = () => setHiddenRelations(new Set(relations));
 
   // Reset filters
   const resetFilters = () => {
-    setSelectedDomains(new Set(domains));
-    setSelectedRelations(new Set(relations));
+    selectAllDomains();
+    selectAllRelations();
     setMinConfidence(0);
     setFilteredNodeIds(null);
     setFilteredEdgeIds(null);

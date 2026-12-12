@@ -6,7 +6,7 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
-import { useEmbeddingStore } from '@/stores/embeddingStore';
+import { hasRefinedVectors, useEmbeddingStore } from '@/stores/embeddingStore';
 import type { RefinementReport } from '@/lib/embeddings/transformer';
 
 interface ComplexStats {
@@ -28,7 +28,10 @@ interface UseGeometricTransformerResult {
   progress: number;
   message: string;
   complexStats: ComplexStats | null;
+  /** Report of the last refinement, while the graph it was trained on is shown. */
   outcome: RefinementOutcome | null;
+  /** Refined vectors are in the store, whether or not their report is still available. */
+  refinedInUse: boolean;
   error: string | null;
   processEmbeddings: () => Promise<RefinementOutcome | null>;
   revertToInput: () => void;
@@ -47,6 +50,9 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
 
   const graph = useGraphStore((state) => state.graph);
   const setEmbeddings = useEmbeddingStore((state) => state.setEmbeddings);
+  // Read from the store: the vectors outlive this hook's state when the graph
+  // changes or the user leaves the page and comes back
+  const refinedInUse = useEmbeddingStore(hasRefinedVectors);
   const controllerRef = useRef<AbortController | null>(null);
 
   // Leaving the page cancels the request: its result would land in a global
@@ -157,6 +163,7 @@ export function useGeometricTransformer(): UseGeometricTransformerResult {
     message,
     complexStats,
     outcome: outcomeGraph === graph ? outcome : null,
+    refinedInUse,
     error,
     processEmbeddings,
     revertToInput,

@@ -136,13 +136,10 @@ function buildGraph(data: { nodes: CausalNode[]; edges: CausalEdge[] }): CausalG
 }
 
 /**
- * Clear what described the previous graph when the graph is replaced:
- * selection, highlights, stats, query result, cycle filters and analytics.
- * Domain and relation filters are kept only if the new graph still has them.
+ * Clear what was computed from the graph before it changed: stats, analytics,
+ * query result, highlights and the node and edge id filters.
  */
-function resetGraphDerivedState(state: Draft<GraphState>) {
-  state.selectedNodeId = null;
-  state.selectedEdgeId = null;
+function clearComputedState(state: Draft<GraphState>) {
   state.highlightedNodes.clear();
   state.highlightedEdges.clear();
   state.stats = null;
@@ -151,6 +148,17 @@ function resetGraphDerivedState(state: Draft<GraphState>) {
   state.filteredEdgeIds = null;
   state.analytics = null;
   state.analyticsComputed = false;
+}
+
+/**
+ * Clear what described the previous graph when the graph is replaced: the
+ * computed state and the selection. Domain and relation filters are kept only
+ * if the new graph still has them.
+ */
+function resetGraphDerivedState(state: Draft<GraphState>) {
+  clearComputedState(state);
+  state.selectedNodeId = null;
+  state.selectedEdgeId = null;
   const domain = state.filterByDomain;
   if (domain && !state.graph.getAllNodes().some((n) => n.domain === domain)) {
     state.filterByDomain = null;
@@ -313,20 +321,27 @@ export const useGraphStore = create<GraphState>()(
 
     mergeGraph: (data) =>
       set((state) => {
+        let changed = false;
         for (const node of data.nodes) {
           if (!state.graph.hasNode(node.id)) {
             state.graph.addNode(node);
+            changed = true;
           }
         }
         for (const edge of data.edges) {
           if (!state.graph.hasEdge(edge.id)) {
             try {
               state.graph.addEdge(edge);
+              changed = true;
             } catch {
               // Skip edges with missing nodes
             }
           }
         }
+        if (!changed) return;
+        // Paths, cycles and centralities may all differ now; the selection and
+        // the domain and relation filters still exist in the merged graph
+        clearComputedState(state);
         markGraphChanged(state);
       }),
 

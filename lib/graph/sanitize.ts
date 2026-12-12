@@ -13,6 +13,8 @@ export interface SanitizedGraph {
   edges: CausalEdge[];
   skippedNodes: number;
   skippedEdges: number;
+  /** Edges the graph a merge goes into already has (same id, ends and relation). */
+  duplicateEdges: number;
 }
 
 function optionalString(value: unknown): string | undefined {
@@ -42,13 +44,17 @@ function plainObject(value: unknown): Record<string, unknown> | undefined {
 /**
  * Keep the first node for each id, drop nodes without an id, and drop edges
  * whose endpoints are unknown. Edge ids that are missing or repeated are
- * replaced with a unique generated id. existingNodeIds are nodes already in
- * the graph a merge goes into: edges may point at them too.
+ * replaced with a unique generated id.
+ *
+ * existingNodeIds and existingEdges describe the graph a merge goes into:
+ * edges may point at its nodes too, and an id it already uses for another edge
+ * is replaced (files without edge ids all number theirs edge_0, edge_1...).
  */
 export function sanitizeGraphData(
   rawNodes: unknown[],
   rawEdges: unknown[],
-  existingNodeIds: ReadonlySet<string> = new Set()
+  existingNodeIds: ReadonlySet<string> = new Set(),
+  existingEdges: ReadonlyMap<string, Pick<CausalEdge, 'source' | 'target' | 'relationType'>> = new Map()
 ): SanitizedGraph {
   const nodes: CausalNode[] = [];
   const nodeIds = new Set<string>();
@@ -81,6 +87,7 @@ export function sanitizeGraphData(
   const edges: CausalEdge[] = [];
   const edgeIds = new Set<string>();
   let skippedEdges = 0;
+  let duplicateEdges = 0;
 
   for (const raw of rawEdges) {
     const e = plainObject(raw);
@@ -95,14 +102,20 @@ export function sanitizeGraphData(
       ? (e.relationType as RelationType)
       : 'causes';
 
-    let id = optionalString(e.id)?.trim() || `${source}--${relationType}-->${target}`;
-    if (edgeIds.has(id)) {
-      const base = id;
-      let suffix = 2;
-      while (edgeIds.has(`${base}#${suffix}`)) suffix++;
-      id = `${base}#${suffix}`;
-    }
+    const base = optionalString(e.id)?.trim() || `${source}--${relationType}-->${target}`;
+    const isSameEdge = (other: string) => {
+      const x = existingEdges.get(other);
+      return x?.source === source && x.target === target && x.relationType === relationType;
+    };
+    let id = base;
+    let suffix = 2;
+    // Stop on a free id, or on this very edge (renamed by an earlier merge or not)
+    while (edgeIds.has(id) || (existingEdges.has(id) && !isSameEdge(id))) id = `${base}#${suffix++}`;
     edgeIds.add(id);
+    if (existingEdges.has(id)) {
+      duplicateEdges++;
+      continue;
+    }
 
     edges.push({
       id,
@@ -117,5 +130,5 @@ export function sanitizeGraphData(
     });
   }
 
-  return { nodes, edges, skippedNodes, skippedEdges };
+  return { nodes, edges, skippedNodes, skippedEdges, duplicateEdges };
 }

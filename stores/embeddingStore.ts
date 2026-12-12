@@ -9,7 +9,7 @@ import type { UMAPConfig } from '@/types/graph';
 // Enable Immer MapSet plugin
 enableMapSet();
 
-interface EmbeddingData {
+export interface EmbeddingData {
   conceptId: string;
   label: string;
   domain?: string;
@@ -23,6 +23,8 @@ interface EmbeddingData {
 interface EmbeddingState {
   // Raw embeddings
   embeddings: Map<string, EmbeddingData>;
+  /** Model the input vectors come from; null when unknown (older export files). */
+  embeddingModel: string | null;
 
   // UMAP projections (cached)
   umap2dProjections: Map<string, [number, number]>;
@@ -47,7 +49,8 @@ interface EmbeddingState {
   connectionOpacity: number;
 
   // Actions
-  setEmbeddings: (embeddings: EmbeddingData[]) => void;
+  /** Replace the vectors; the model label is kept unless one is given. */
+  setEmbeddings: (embeddings: EmbeddingData[], model?: string | null) => void;
   addEmbedding: (embedding: EmbeddingData) => void;
   removeEmbedding: (conceptId: string) => void;
   clearEmbeddings: () => void;
@@ -73,6 +76,7 @@ export const useEmbeddingStore = create<EmbeddingState>()(
   immer((set) => ({
     // Initial state
     embeddings: new Map(),
+    embeddingModel: null,
     umap2dProjections: new Map(),
     umap3dProjections: new Map(),
 
@@ -97,8 +101,9 @@ export const useEmbeddingStore = create<EmbeddingState>()(
     connectionOpacity: 0.3,
 
     // Actions
-    setEmbeddings: (embeddings) =>
+    setEmbeddings: (embeddings, model) =>
       set((state) => {
+        if (model !== undefined) state.embeddingModel = model;
         state.embeddings.clear();
         for (const emb of embeddings) {
           state.embeddings.set(emb.conceptId, emb);
@@ -120,6 +125,7 @@ export const useEmbeddingStore = create<EmbeddingState>()(
     clearEmbeddings: () =>
       set((state) => {
         state.embeddings.clear();
+        state.embeddingModel = null;
         state.umap2dProjections.clear();
         state.umap3dProjections.clear();
       }),
@@ -202,6 +208,12 @@ export const useEmbeddingStore = create<EmbeddingState>()(
 // Selector hooks - use individual selectors to avoid hydration issues
 export const useEmbeddingList = () =>
   useEmbeddingStore((state) => Array.from(state.embeddings.values()));
+
+/** Whether some vectors are Geometric Transformer refinements of their input. */
+export const hasRefinedVectors = (state: Pick<EmbeddingState, 'embeddings'>): boolean => {
+  for (const emb of state.embeddings.values()) if (emb.sourceVector) return true;
+  return false;
+};
 
 export const useUMAP3DProjections = () =>
   useEmbeddingStore((state) => state.umap3dProjections);

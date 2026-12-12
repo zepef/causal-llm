@@ -243,7 +243,8 @@ transformer on that graph and reports how well it does:
 
 - **Task**: link prediction. 15% of the linked pairs (at least 2) are held
   out; the model is trained on the rest, with fresh random negatives each
-  epoch, a bilinear scorer and a logistic loss. Only train edges and their
+  epoch (never those the evaluation uses), a bilinear scorer and a logistic
+  loss. Only train edges and their
   triangles are visible during training.
 - **Model**: `H = X·W_in`; one token per edge `[H_s, H_t] + relation embedding`
   and per triangle; pre-norm attention + FFN blocks; tokens are scattered back
@@ -256,6 +257,10 @@ transformer on that graph and reports how well it does:
   semantic embeddings are kept and the page says so. Refining again always
   starts from the semantic embeddings; "Back to semantic embeddings" restores
   them.
+- **Merge import**: new nodes join with their vectors only if these have the
+  dimension and model of those in use (JSON exports carry the model name). A
+  refinement does not cover new nodes, so the semantic embeddings come back,
+  and the UMAP is recomputed.
 - Graphs with fewer than 10 linked pairs answer 422 `too_few_edges`: there is
   nothing to hold out.
 

@@ -101,6 +101,8 @@ export interface SerializedGraph {
     nodeCount: number;
     edgeCount: number;
     domains: string[];
+    /** Model of the node embeddings: vectors of two models cannot be mixed. */
+    embeddingModel?: string;
   };
 }
 
