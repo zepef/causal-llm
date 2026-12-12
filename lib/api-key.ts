@@ -27,10 +27,15 @@ export function serverApiKeyUsable(): boolean {
  * a page elsewhere cannot set or remove the key even if the SameSite cookie
  * defence were bypassed. Requests without these headers are not from a
  * browser and are let through.
+ * Sec-Fetch-Site is the browser's own comparison of the two origins and page
+ * scripts cannot set it, so "same-origin" settles the question: the server may
+ * not know its public host, when a reverse proxy rewrites Host without sending
+ * X-Forwarded-Host. Hosts are compared only when the header does not settle it.
  */
 export function isSameOriginRequest(request: NextRequest): boolean {
   const fetchSite = request.headers.get('sec-fetch-site');
-  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') return false;
+  if (fetchSite === 'same-origin') return true;
+  if (fetchSite && fetchSite !== 'none') return false;
   const origin = request.headers.get('origin');
   if (!origin) return true;
   // Behind a reverse proxy the public host is in X-Forwarded-Host; behind

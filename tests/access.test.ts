@@ -86,6 +86,23 @@ describe('Basic auth (APP_PASSWORD)', () => {
     );
     expect(open.status).toBe(403);
   });
+
+  it('accepts same-origin requests behind a proxy that rewrites Host', () => {
+    const send = (headers: Record<string, string>) =>
+      proxy(
+        new NextRequest('http://internal:3000/api/projects', {
+          method: 'POST',
+          headers: { host: 'internal:3000', origin: 'https://app.example', ...headers },
+        })
+      );
+    // No X-Forwarded-Host: only the browser's own verdict tells the origins match
+    expect(send({ 'sec-fetch-site': 'same-origin' }).headers.get('x-middleware-next')).toBe('1');
+
+    // Any other verdict, or none, does not excuse a foreign Origin
+    expect(send({ 'sec-fetch-site': 'same-site' }).status).toBe(403);
+    expect(send({ 'sec-fetch-site': 'none' }).status).toBe(403);
+    expect(send({}).status).toBe(403);
+  });
 });
 
 describe('server API key fallback', () => {

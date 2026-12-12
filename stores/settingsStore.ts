@@ -26,11 +26,12 @@ export interface ApiKeyStatus {
 
 // A key persisted by older versions in the settings blob. The migration moves
 // it to this entry of its own, and refreshApiKeyStatus() deletes the entry
-// once the key is in the cookie, or once the server has rejected it: a
-// passing failure (network, rate limit) keeps it for the next page load.
+// once the key is in the cookie, or once the server has rejected it: any
+// other failure (network, rate limit, 403) keeps it for the next page load.
 const LEGACY_KEY_STORAGE = 'democritus-legacy-api-key';
-// Statuses that mean the key itself is unusable, so keeping it is pointless
-const REJECTED_KEY_STATUSES = new Set([400, 401, 403]);
+// Statuses that mean the key itself is unusable, so keeping it is pointless.
+// Not 403: the origin check answers it too, without having looked at the key.
+const REJECTED_KEY_STATUSES = new Set([400, 401]);
 let legacyMigration: Promise<ApiKeyStatus | null> | null = null;
 
 function legacyStorage(): Storage | null {
