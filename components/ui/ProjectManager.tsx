@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 
 interface Project {
@@ -16,6 +16,13 @@ interface Project {
     statements: number;
     triples: number;
   };
+}
+
+async function requestProjects(): Promise<Project[]> {
+  const res = await fetch('/api/projects');
+  if (!res.ok) throw new Error('Failed to fetch projects');
+  const data = await res.json();
+  return data.projects;
 }
 
 interface ProjectManagerProps {
@@ -43,26 +50,40 @@ export function ProjectManager({ compact = false }: ProjectManagerProps) {
 
   const hasPipelineData = topics.length > 0 || triples.length > 0;
 
-  // Fetch projects
-  const fetchProjects = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      const res = await fetch('/api/projects');
-      if (!res.ok) throw new Error('Failed to fetch projects');
-      const data = await res.json();
-      setProjects(data.projects);
-      setError(null);
-    } catch (err) {
-      setError('Failed to load projects');
-      console.error(err);
-    } finally {
-      setIsLoading(false);
-    }
+  // Fetch projects. Only the latest request may update the list: an older
+  // refresh that answers last is ignored, and so is any answer after unmount.
+  const latestRequest = useRef(0);
+  const loadProjects = useCallback(() => {
+    const request = ++latestRequest.current;
+    const isCurrent = () => latestRequest.current === request;
+    requestProjects()
+      .then((list) => {
+        if (!isCurrent()) return;
+        setProjects(list);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!isCurrent()) return;
+        setError('Failed to load projects');
+        console.error(err);
+      })
+      .finally(() => {
+        if (isCurrent()) setIsLoading(false);
+      });
   }, []);
 
+  const fetchProjects = useCallback(() => {
+    setIsLoading(true);
+    loadProjects();
+  }, [loadProjects]);
+
+  // First load: isLoading starts true, state is only set once the request ends
   useEffect(() => {
-    fetchProjects();
-  }, [fetchProjects]);
+    loadProjects();
+    return () => {
+      latestRequest.current += 1;
+    };
+  }, [loadProjects]);
 
   // Create project
   const handleCreateProject = async () => {
@@ -124,6 +145,13 @@ export function ProjectManager({ compact = false }: ProjectManagerProps) {
 
   // Load project
   const handleLoadProject = async (projectId: string) => {
+    if (
+      hasPipelineData &&
+      projectId !== pipelineProjectId &&
+      !window.confirm('Load this project? Pipeline data that is not saved will be replaced.')
+    ) {
+      return;
+    }
     setSelectedProjectId(projectId);
     const success = await loadFromProject(projectId);
     if (success) {
@@ -135,6 +163,15 @@ export function ProjectManager({ compact = false }: ProjectManagerProps) {
 
   // Save to project
   const handleSaveToProject = async (projectId: string) => {
+    const project = projects.find((p) => p.id === projectId);
+    if (
+      projectId !== pipelineProjectId &&
+      !window.confirm(
+        `Save the current pipeline into "${project?.name ?? 'this project'}"? Its existing topics, questions, statements and triples will be replaced.`
+      )
+    ) {
+      return;
+    }
     const success = await saveToProject(projectId);
     if (success) {
       fetchProjects(); // Refresh to get updated counts

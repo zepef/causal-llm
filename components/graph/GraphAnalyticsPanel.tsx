@@ -5,6 +5,7 @@
 
 import { useMemo, useState } from 'react';
 import { useGraphStore, useGraphAnalytics } from '@/stores/graphStore';
+import type { CausalGraph } from '@/lib/graph/CausalGraph';
 
 interface GraphAnalyticsPanelProps {
   onNodeClick?: (nodeId: string) => void;
@@ -19,6 +20,16 @@ const CYCLE_COLORS = [
   '#a855f7', // purple
   '#6366f1', // indigo
 ];
+
+/** The ten highest-scoring nodes that are still in the graph. */
+function topNodes(scores: Map<string, number> | undefined, graph: CausalGraph) {
+  if (!scores) return [];
+  return Array.from(scores.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([id, score]) => ({ node: graph.getNode(id), score }))
+    .filter((item) => item.node);
+}
 
 export function GraphAnalyticsPanel({ onNodeClick }: GraphAnalyticsPanelProps) {
   const [selectedCycleIdx, setSelectedCycleIdx] = useState<number | null>(null);
@@ -35,41 +46,12 @@ export function GraphAnalyticsPanel({ onNodeClick }: GraphAnalyticsPanelProps) {
   const clearHighlights = useGraphStore((s) => s.clearHighlights);
 
   // Sort nodes by different centrality measures
-  const topPageRank = useMemo(() => {
-    if (!analytics?.pageRank) return [];
-    return Array.from(analytics.pageRank.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
-      .map(([id, score]) => ({
-        node: graph.getNode(id),
-        score,
-      }))
-      .filter((item) => item.node);
-  }, [analytics?.pageRank, graph]);
-
-  const topBetweenness = useMemo(() => {
-    if (!analytics?.betweenness) return [];
-    return Array.from(analytics.betweenness.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
-      .map(([id, score]) => ({
-        node: graph.getNode(id),
-        score,
-      }))
-      .filter((item) => item.node);
-  }, [analytics?.betweenness, graph]);
-
-  const topCloseness = useMemo(() => {
-    if (!analytics?.closeness) return [];
-    return Array.from(analytics.closeness.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
-      .map(([id, score]) => ({
-        node: graph.getNode(id),
-        score,
-      }))
-      .filter((item) => item.node);
-  }, [analytics?.closeness, graph]);
+  const pageRank = analytics?.pageRank;
+  const betweenness = analytics?.betweenness;
+  const closeness = analytics?.closeness;
+  const topPageRank = useMemo(() => topNodes(pageRank, graph), [pageRank, graph]);
+  const topBetweenness = useMemo(() => topNodes(betweenness, graph), [betweenness, graph]);
+  const topCloseness = useMemo(() => topNodes(closeness, graph), [closeness, graph]);
 
   const handleNodeClick = (nodeId: string) => {
     selectNode(nodeId);

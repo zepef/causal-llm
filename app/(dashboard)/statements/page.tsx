@@ -1,9 +1,13 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { usePipelineStore } from '@/stores/pipelineStore';
-import { useSettingsStore, getLlmRequestOptions } from '@/stores/settingsStore';
+import { usePipelineStore, captureDataGeneration } from '@/stores/pipelineStore';
+import { useHasApiKey } from '@/stores/settingsStore';
+import { generateStatements } from '@/lib/llm/api';
+import { errorMessage } from '@/lib/llm/client';
 import { useBatchProcessor } from '@/hooks/useBatchProcessor';
+import { usePipelineRunnerStore } from '@/stores/pipelineRunnerStore';
+import { PipelineRunningNote, PIPELINE_RUNNING_NOTE_ID } from '@/components/ui/PipelineRunningNote';
 import { BatchProgress } from '@/components/ui/BatchProgress';
 import type { CausalStatement, CausalQuestion } from '@/types/graph';
 
@@ -30,7 +34,6 @@ const getConfidenceLabel = (confidence: number): string => {
 export default function StatementsPage() {
   const [manualQuestion, setManualQuestion] = useState('');
   const [selectedQuestionIds, setSelectedQuestionIds] = useState<Set<string>>(new Set());
-  const [statements, setStatements] = useState<CausalStatement[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [generatingQuestionId, setGeneratingQuestionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -38,54 +41,25 @@ export default function StatementsPage() {
 
   // Pipeline store
   const pipelineQuestions = usePipelineStore((state) => state.questions);
-  const pipelineStatements = usePipelineStore((state) => state.statements);
+  // Statements live in the pipeline store only, so generated ones are never
+  // requested twice, even after navigating away and back
+  const statements = usePipelineStore((state) => state.statements);
   const addStatements = usePipelineStore((state) => state.addStatements);
 
-  // Settings store - get API key
-  const anthropicApiKey = useSettingsStore((state) => state.anthropicApiKey);
+  // A saved key or a usable server key; unknown status lets the server answer
+  const canCallLlm = useHasApiKey();
+
+  // A full pipeline run fills the same store: a batch here would duplicate its requests
+  const isPipelineRunning = usePipelineRunnerStore((s) => s.isRunning);
 
   // Batch processor
   const { progress: batchProgress, processBatch, abort: abortBatch, isRunning: isBatchRunning } = useBatchProcessor<CausalQuestion, CausalStatement[]>();
 
   // Generate statements for a single question
-  const generateStatementsForQuestion = useCallback(async (
-    questionText: string,
-    questionId: string
-  ): Promise<CausalStatement[]> => {
-    const response = await fetch('/api/llm/statements', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        question: questionText,
-        questionId,
-        ...getLlmRequestOptions(),
-      }),
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error || 'Failed to generate statements');
-    }
-
-    const data = await response.json();
-    return data.statements.map((s: {
-      id: string;
-      text: string;
-      cause: string;
-      effect: string;
-      mechanism: string;
-      confidence: number;
-    }) => ({
-      id: s.id,
-      text: s.text,
-      cause: s.cause,
-      effect: s.effect,
-      mechanism: s.mechanism,
-      confidence: s.confidence,
-      questionId,
-      triples: [],
-    }));
-  }, []);
+  const generateStatementsForQuestion = useCallback(
+    (questionText: string, questionId: string) => generateStatements({ id: questionId, text: questionText }),
+    []
+  );
 
   // Handle manual question submission
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -96,11 +70,12 @@ export default function StatementsPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const newStatements = await generateStatementsForQuestion(
         manualQuestion.trim(),
         `manual-${Date.now()}`
       );
-      setStatements(prev => [...prev, ...newStatements]);
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
       addStatements(newStatements);
       setManualQuestion('');
     } catch (err) {
@@ -116,8 +91,9 @@ export default function StatementsPage() {
     setError(null);
 
     try {
+      const sameData = captureDataGeneration();
       const newStatements = await generateStatementsForQuestion(questionText, questionId);
-      setStatements(prev => [...prev, ...newStatements]);
+      if (!sameData()) return; // the pipeline data was replaced meanwhile
       addStatements(newStatements);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate statements');
@@ -135,15 +111,20 @@ export default function StatementsPage() {
 
     const selectedQuestions = pipelineQuestions.filter(q => selectedQuestionIds.has(q.id));
 
+    const sameData = captureDataGeneration();
+    const failures: string[] = [];
     for (const question of selectedQuestions) {
       try {
         setGeneratingQuestionId(question.id);
         const newStatements = await generateStatementsForQuestion(question.text, question.id);
-        setStatements(prev => [...prev, ...newStatements]);
+        if (!sameData()) break; // the pipeline data was replaced meanwhile
         addStatements(newStatements);
       } catch (err) {
-        console.error(`Failed to generate for ${question.text}:`, err);
+        failures.push(`${question.text.slice(0, 60)}: ${errorMessage(err)}`);
       }
+    }
+    if (failures.length > 0) {
+      setError(`${failures.length}/${selectedQuestions.length} question(s) failed. ${failures.join(' | ')}`);
     }
 
     setGeneratingQuestionId(null);
@@ -153,6 +134,7 @@ export default function StatementsPage() {
 
   // Batch generate for all questions
   const handleGenerateForAll = async () => {
+    if (usePipelineRunnerStore.getState().isRunning) return;
     const questionsWithoutStatements = pipelineQuestions.filter(
       (q) => !statements.some((s) => s.questionId === q.id)
     );
@@ -164,46 +146,11 @@ export default function StatementsPage() {
 
     await processBatch({
       items: questionsWithoutStatements,
-      processor: async (question) => {
-        const response = await fetch('/api/llm/statements', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            question: question.text,
-            questionId: question.id,
-            ...getLlmRequestOptions(),
-          }),
-        });
-
-        if (!response.ok) {
-          throw new Error('Failed to generate statements');
-        }
-
-        const data = await response.json();
-        return data.statements.map((s: {
-          id: string;
-          text: string;
-          cause: string;
-          effect: string;
-          mechanism: string;
-          confidence: number;
-        }) => ({
-          id: s.id,
-          text: s.text,
-          cause: s.cause,
-          effect: s.effect,
-          mechanism: s.mechanism,
-          confidence: s.confidence,
-          questionId: question.id,
-          triples: [],
-        }));
-      },
+      processor: (question, signal) => generateStatements(question, { signal }),
       onItemComplete: (_, result) => {
-        setStatements((prev) => [...prev, ...result]);
         addStatements(result);
       },
       getItemLabel: (q) => q.text.slice(0, 50) + '...',
-      delayBetweenItems: 1000,
     });
   };
 
@@ -312,11 +259,13 @@ export default function StatementsPage() {
                 {/* Generate All Button */}
                 <button
                   onClick={handleGenerateForAll}
-                  disabled={isBatchRunning || !anthropicApiKey}
+                  disabled={isBatchRunning || isPipelineRunning || !canCallLlm}
+                  aria-describedby={isPipelineRunning ? PIPELINE_RUNNING_NOTE_ID : undefined}
                   className="w-full mb-3 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
                 >
                   {isBatchRunning ? 'Processing...' : 'Generate All'}
                 </button>
+                {isPipelineRunning && <PipelineRunningNote className="-mt-2 mb-3" />}
 
                 {/* Batch Progress */}
                 {(isBatchRunning || batchProgress.total > 0) && (
@@ -400,8 +349,8 @@ export default function StatementsPage() {
                 <div className="text-xs text-gray-500">Statements</div>
               </div>
               <div className="bg-gray-800 rounded p-2 text-center">
-                <div className="text-xl font-bold text-white">{pipelineStatements.length}</div>
-                <div className="text-xs text-gray-500">In Pipeline</div>
+                <div className="text-xl font-bold text-white">{new Set(statements.map((s) => s.questionId).filter(Boolean)).size}</div>
+                <div className="text-xs text-gray-500">Questions covered</div>
               </div>
             </div>
             <div className="mt-2 text-xs text-gray-500">

@@ -3,7 +3,7 @@
 // DEMOCRITUS - Project Selector Component
 // Allows users to create, select, save, and load projects
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { usePipelineStore } from '@/stores/pipelineStore';
 
 interface Project {
@@ -41,22 +41,32 @@ export function ProjectSelector() {
     triples,
   } = usePipelineStore();
 
-  const fetchProjects = useCallback(async () => {
-    try {
-      const response = await fetch('/api/projects');
-      if (response.ok) {
+  const hasData = topics.length > 0 || questions.length > 0 || statements.length > 0 || triples.length > 0;
+
+  // Only the latest request may update the list: an older refresh that
+  // answers last is ignored, and so is any answer after unmount.
+  const latestRequest = useRef(0);
+  const fetchProjects = useCallback(() => {
+    const request = ++latestRequest.current;
+    const isCurrent = () => latestRequest.current === request;
+    fetch('/api/projects')
+      .then(async (response) => {
+        if (!response.ok || !isCurrent()) return;
         const data = await response.json();
-        setProjects(data.projects);
-      }
-    } catch (error) {
-      console.error('Failed to fetch projects:', error);
-    } finally {
-      setIsLoadingProjects(false);
-    }
+        if (isCurrent()) setProjects(data.projects);
+      })
+      .catch((error) => console.error('Failed to fetch projects:', error))
+      .finally(() => {
+        if (isCurrent()) setIsLoadingProjects(false);
+      });
   }, []);
 
+  // State is only set once the request ends, and not after unmount
   useEffect(() => {
     fetchProjects();
+    return () => {
+      latestRequest.current += 1;
+    };
   }, [fetchProjects]);
 
   const handleCreateProject = async () => {
@@ -80,8 +90,10 @@ export function ProjectSelector() {
         setNewProjectDescription('');
         setNewProjectDomain('');
         setShowNewProject(false);
-        // Automatically select the new project
-        await loadFromProject(data.project.id);
+        // "Create & Save": store the current pipeline in the new project, which
+        // also selects it. Loading the empty project here would wipe the
+        // unsaved pipeline data instead.
+        await saveToProject(data.project.id);
       }
     } catch (error) {
       console.error('Failed to create project:', error);
@@ -98,6 +110,10 @@ export function ProjectSelector() {
   };
 
   const handleLoad = async (id: string) => {
+    if (id === projectId) return;
+    if (hasData && !confirm('Load this project? Pipeline data that is not saved will be replaced.')) {
+      return;
+    }
     await loadFromProject(id);
   };
 
@@ -120,7 +136,6 @@ export function ProjectSelector() {
   };
 
   const currentProject = projects.find((p) => p.id === projectId);
-  const hasData = topics.length > 0 || questions.length > 0 || statements.length > 0 || triples.length > 0;
 
   return (
     <div className="bg-gray-800 rounded-lg p-4">

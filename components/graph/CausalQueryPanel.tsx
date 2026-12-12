@@ -5,7 +5,47 @@
 
 import { useState, useMemo } from 'react';
 import { useGraphStore, useQueryResult } from '@/stores/graphStore';
-import type { CausalNode } from '@/types/graph';
+import type { CausalNode, CausalQueryResult, RelationType } from '@/types/graph';
+import {
+  ALL_RELATIONS,
+  CAUSAL_RELATIONS,
+  RELATION_SEMANTICS,
+  type TraversalOptions,
+} from '@/lib/graph/relations';
+
+type Polarity = NonNullable<CausalQueryResult['netPolarity']>;
+
+const polarityStyle: Record<Polarity, { label: string; className: string; title: string }> = {
+  positive: { label: '+', className: 'bg-green-700 text-white', title: 'Positive: more source, more target' },
+  negative: { label: '−', className: 'bg-red-700 text-white', title: 'Negative: more source, less target' },
+  unknown: {
+    label: '?',
+    className: 'bg-gray-600 text-gray-200',
+    title: 'Unknown sign: an unsigned relation (modulates, mediates) or conflicting relations on a step',
+  },
+  mixed: {
+    label: '±',
+    className: 'bg-yellow-700 text-white',
+    title: 'Mixed: paths with opposite signs, the net effect depends on magnitudes',
+  },
+};
+
+function PolarityBadge({ polarity }: { polarity: Polarity }) {
+  const style = polarityStyle[polarity];
+  return (
+    <span
+      title={style.title}
+      className={`inline-flex w-5 h-5 items-center justify-center rounded text-xs font-bold ${style.className}`}
+    >
+      {style.label}
+    </span>
+  );
+}
+
+const signLabel = (r: RelationType) =>
+  RELATION_SEMANTICS[r].causal
+    ? { 1: '+', [-1]: '−', 0: '?' }[RELATION_SEMANTICS[r].sign]
+    : 'non-causal';
 
 interface CausalQueryPanelProps {
   onNodeClick?: (nodeId: string) => void;
@@ -24,7 +64,21 @@ const queryLabels: Record<string, string> = {
 export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string>('');
   const [targetNodeId, setTargetNodeId] = useState<string>('');
+  // Text typed in the target search box; it selects a node once it matches a label
+  const [targetQuery, setTargetQuery] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [relations, setRelations] = useState<Set<RelationType>>(() => new Set(CAUSAL_RELATIONS));
+  const [minConfidence, setMinConfidence] = useState(0);
+  const [showFilters, setShowFilters] = useState(false);
+  const options: TraversalOptions = { relations, minConfidence };
+
+  const toggleRelation = (r: RelationType) =>
+    setRelations((prev) => {
+      const next = new Set(prev);
+      if (next.has(r)) next.delete(r);
+      else next.add(r);
+      return next;
+    });
 
   const graph = useGraphStore((s) => s.graph);
   const queryResult = useQueryResult();
@@ -56,31 +110,27 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
 
     switch (type) {
       case 'causes':
-        queryCauses(selectedNodeId);
+        queryCauses(selectedNodeId, options);
         break;
       case 'effects':
-        queryEffects(selectedNodeId);
+        queryEffects(selectedNodeId, options);
         break;
       case 'ancestors':
-        queryAncestors(selectedNodeId);
+        queryAncestors(selectedNodeId, options);
         break;
       case 'descendants':
-        queryDescendants(selectedNodeId);
+        queryDescendants(selectedNodeId, options);
         break;
       case 'rootCauses':
-        queryRootCauses(selectedNodeId);
+        queryRootCauses(selectedNodeId, options);
         break;
       case 'ultimateEffects':
-        queryUltimateEffects(selectedNodeId);
+        queryUltimateEffects(selectedNodeId, options);
         break;
       case 'path':
-        if (targetNodeId) {
-          queryPath(selectedNodeId, targetNodeId);
-        }
-        break;
-      case 'allPaths':
-        if (targetNodeId) {
-          queryPath(selectedNodeId, targetNodeId);
+        // A node is not a cause of itself: a 0-step "path" has no polarity
+        if (targetNodeId && targetNodeId !== selectedNodeId) {
+          queryPath(selectedNodeId, targetNodeId, options);
         }
         break;
     }
@@ -138,6 +188,59 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
         {selectedNode && (
           <div className="text-xs text-gray-400">
             Selected: <span className="text-blue-400">{selectedNode.label}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Relation filter */}
+      <div className="mb-4 bg-gray-800/60 rounded p-2">
+        <button
+          onClick={() => setShowFilters((v) => !v)}
+          className="w-full flex items-center justify-between text-xs text-gray-300"
+        >
+          <span>
+            Following {relations.size}/{ALL_RELATIONS.length} relations
+            {relations.has('correlates_with') ? ' (incl. correlations)' : ''}
+            {minConfidence > 0 ? `, confidence ≥ ${minConfidence.toFixed(2)}` : ''}
+          </span>
+          <span className="text-gray-500">{showFilters ? '▲' : '▼'}</span>
+        </button>
+        {showFilters && (
+          <div className="mt-2 space-y-2">
+            <div className="flex flex-wrap gap-1">
+              {ALL_RELATIONS.map((r) => (
+                <button
+                  key={r}
+                  onClick={() => toggleRelation(r)}
+                  title={`Sign: ${signLabel(r)}`}
+                  className={`px-1.5 py-0.5 rounded text-[11px] ${
+                    relations.has(r) ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-400'
+                  }`}
+                >
+                  {r} <span className="opacity-70">{signLabel(r)}</span>
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-2 text-[11px]">
+              <button onClick={() => setRelations(new Set(CAUSAL_RELATIONS))} className="text-blue-400 hover:underline">
+                Causal only
+              </button>
+              <button onClick={() => setRelations(new Set(ALL_RELATIONS))} className="text-blue-400 hover:underline">
+                All
+              </button>
+            </div>
+            <label className="block text-[11px] text-gray-400">
+              Min confidence: {minConfidence.toFixed(2)}
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={minConfidence}
+                onChange={(e) => setMinConfidence(Number(e.target.value))}
+                className="w-full"
+              />
+            </label>
           </div>
         )}
       </div>
@@ -200,12 +303,13 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
           <label className="text-xs text-gray-500 block mb-1">Target Node</label>
           <input
             type="text"
-            value={targetNodeId ? (graph.getNode(targetNodeId)?.label || '') : ''}
+            value={targetQuery}
             onChange={(e) => {
+              setTargetQuery(e.target.value);
               const found = allNodes.find(n =>
-                n.label.toLowerCase() === e.target.value.toLowerCase()
+                n.label.toLowerCase() === e.target.value.trim().toLowerCase()
               );
-              if (found) setTargetNodeId(found.id);
+              setTargetNodeId(found ? found.id : '');
             }}
             placeholder="Search target..."
             list="target-nodes"
@@ -221,7 +325,10 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
         {/* Quick select from dropdown */}
         <select
           value={targetNodeId}
-          onChange={(e) => setTargetNodeId(e.target.value)}
+          onChange={(e) => {
+            setTargetNodeId(e.target.value);
+            setTargetQuery(graph.getNode(e.target.value)?.label ?? '');
+          }}
           className="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1.5 text-sm text-white mb-2"
         >
           <option value="">Or select from list...</option>
@@ -232,8 +339,12 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
           ))}
         </select>
 
+        {targetNodeId && targetNodeId === selectedNodeId && (
+          <p className="text-xs text-gray-400 mb-2">Choose a target other than the selected node.</p>
+        )}
+
         {/* Path summary */}
-        {selectedNode && targetNode && (
+        {selectedNode && targetNode && targetNodeId !== selectedNodeId && (
           <div className="bg-gray-800 rounded p-2 mb-2">
             <div className="flex items-center gap-2 text-xs">
               <span className="text-blue-400 font-medium truncate max-w-[80px]" title={selectedNode.label}>
@@ -247,23 +358,13 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
           </div>
         )}
 
-        {/* Action buttons */}
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            onClick={() => handleQuery('path')}
-            disabled={!selectedNodeId || !targetNodeId}
-            className="px-3 py-2 bg-yellow-600 text-white rounded text-xs font-medium hover:bg-yellow-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            Find Shortest Path
-          </button>
-          <button
-            onClick={() => handleQuery('allPaths')}
-            disabled={!selectedNodeId || !targetNodeId}
-            className="px-3 py-2 bg-gray-700 text-gray-300 rounded text-xs hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            All Paths (max 10)
-          </button>
-        </div>
+        <button
+          onClick={() => handleQuery('path')}
+          disabled={!selectedNodeId || !targetNodeId || targetNodeId === selectedNodeId}
+          className="w-full px-3 py-2 bg-yellow-600 text-white rounded text-xs font-medium hover:bg-yellow-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        >
+          Find Paths (up to 10 nodes)
+        </button>
       </div>
 
       {/* Query Results */}
@@ -290,29 +391,49 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
           </div>
 
           {/* Paths Display */}
+          {queryResult.query === 'path' && queryResult.paths && queryResult.paths.length === 0 && (
+            <div className="bg-red-900/30 border border-red-700 rounded p-2 text-xs text-red-400 mb-3">
+              No causal path through the selected relations
+              {queryResult.minConfidence > 0 ? ` with confidence ≥ ${queryResult.minConfidence.toFixed(2)}` : ''}
+            </div>
+          )}
+
           {queryResult.paths && queryResult.paths.length > 0 && (
             <div className="mb-3">
+              {/* Net effect */}
+              {queryResult.netPolarity && (
+                <div className="flex items-center gap-2 text-xs text-gray-300 mb-2">
+                  <PolarityBadge polarity={queryResult.netPolarity} />
+                  <span>
+                    Net effect over {queryResult.paths.length}
+                    {queryResult.truncated ? '+' : ''} path(s): {queryResult.netPolarity}
+                  </span>
+                </div>
+              )}
+
               {/* Shortest Path Highlight */}
-              {queryResult.paths[0] && (
-                <div className="bg-yellow-900/30 border border-yellow-700 rounded-lg p-3 mb-2">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-medium text-yellow-400">
-                      Shortest Path ({queryResult.paths[0].length - 1} steps)
-                    </span>
-                    <button
-                      onClick={handleHighlight}
-                      className="text-xs px-2 py-0.5 bg-yellow-600 text-white rounded hover:bg-yellow-700"
-                    >
-                      Highlight in Graph
-                    </button>
-                  </div>
-                  <div className="space-y-1">
-                    {queryResult.paths[0].map((nodeId, j) => {
-                      const node = graph.getNode(nodeId);
-                      const isFirst = j === 0;
-                      const isLast = j === queryResult.paths![0].length - 1;
-                      return (
-                        <div key={nodeId} className="flex items-center gap-2">
+              <div className="bg-yellow-900/30 border border-yellow-700 rounded-lg p-3 mb-2">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-medium text-yellow-400 flex items-center gap-2">
+                    {queryResult.pathPolarities?.[0] && <PolarityBadge polarity={queryResult.pathPolarities[0]} />}
+                    Shortest Path ({queryResult.paths[0].length - 1} steps)
+                  </span>
+                  <button
+                    onClick={handleHighlight}
+                    className="text-xs px-2 py-0.5 bg-yellow-600 text-white rounded hover:bg-yellow-700"
+                  >
+                    Highlight in Graph
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  {queryResult.paths[0].map((nodeId, j) => {
+                    const node = graph.getNode(nodeId);
+                    const isFirst = j === 0;
+                    const isLast = j === queryResult.paths![0].length - 1;
+                    const step = queryResult.pathSteps?.[0]?.[j];
+                    return (
+                      <div key={nodeId}>
+                        <div className="flex items-center gap-2">
                           <span className={`w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold ${
                             isFirst ? 'bg-blue-600 text-white' :
                             isLast ? 'bg-green-600 text-white' :
@@ -321,7 +442,7 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
                             {j + 1}
                           </span>
                           <button
-                            onClick={() => handleNodeClick(node!)}
+                            onClick={() => node && handleNodeClick(node)}
                             className={`text-sm hover:underline ${
                               isFirst ? 'text-blue-400' :
                               isLast ? 'text-green-400' :
@@ -334,28 +455,40 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
                             <span className="text-xs text-gray-500">({node.domain})</span>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
+                        {step && (
+                          <div className="ml-7 text-[11px] text-yellow-500/80">↓ {step.relations.join(' / ')}</div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
+              </div>
 
               {/* Alternative Paths */}
               {queryResult.paths.length > 1 && (
                 <div>
                   <p className="text-xs text-gray-400 mb-1">
-                    {queryResult.paths.length - 1} alternative path(s):
+                    {queryResult.paths.length - 1}
+                    {queryResult.truncated ? '+' : ''} alternative path(s):
                   </p>
-                  <div className="max-h-24 overflow-y-auto space-y-1">
+                  <div className="max-h-32 overflow-y-auto space-y-1">
                     {queryResult.paths.slice(1, 6).map((path, i) => (
                       <div key={i} className="text-xs text-gray-300 bg-gray-800 rounded px-2 py-1.5">
-                        <span className="text-gray-500 mr-2">{path.length - 1} steps:</span>
+                        <span className="mr-2 inline-flex items-center gap-1 align-middle">
+                          {queryResult.pathPolarities?.[i + 1] && (
+                            <PolarityBadge polarity={queryResult.pathPolarities[i + 1]} />
+                          )}
+                          <span className="text-gray-500">{path.length - 1} steps:</span>
+                        </span>
                         {path.map((nodeId, j) => {
                           const node = graph.getNode(nodeId);
+                          const step = queryResult.pathSteps?.[i + 1]?.[j];
                           return (
                             <span key={nodeId}>
                               <span className="text-gray-300">{node?.label || nodeId}</span>
-                              {j < path.length - 1 && <span className="text-yellow-500"> → </span>}
+                              {step && (
+                                <span className="text-yellow-500"> —{step.relations.join('/')}→ </span>
+                              )}
                             </span>
                           );
                         })}
@@ -367,13 +500,6 @@ export function CausalQueryPanel({ onNodeClick }: CausalQueryPanelProps) {
                       </p>
                     )}
                   </div>
-                </div>
-              )}
-
-              {/* No path found */}
-              {queryResult.paths.length === 0 && queryResult.query === 'path' && (
-                <div className="bg-red-900/30 border border-red-700 rounded p-2 text-xs text-red-400">
-                  No causal path found between these nodes
                 </div>
               )}
             </div>

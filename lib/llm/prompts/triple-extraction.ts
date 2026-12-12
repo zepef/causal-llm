@@ -26,13 +26,13 @@ export const RELATION_DESCRIPTIONS: Record<RelationType, string> = {
   increases: 'Positive quantitative effect (X increases Y)',
   decreases: 'Negative quantitative effect (X decreases Y)',
   correlates_with: 'Statistical association without clear causation',
-  requires: 'Prerequisite (Y requires X)',
+  requires: 'Prerequisite: X is required for Y (put the prerequisite X as source, as for every relation the source is the cause)',
   produces: 'Generates as output (X produces Y)',
   inhibits: 'Suppresses or reduces (X inhibits Y)',
   modulates: 'Adjusts intensity (X modulates Y)',
   triggers: 'Initiates (X triggers Y)',
   amplifies: 'Strengthens effect (X amplifies Y)',
-  mediates: 'Intermediate mechanism (X mediates between A and B)',
+  mediates: 'Intermediate mechanism (X is the mechanism through which Y comes about; sign not specified)',
 };
 
 /**

@@ -101,6 +101,8 @@ export interface SerializedGraph {
     nodeCount: number;
     edgeCount: number;
     domains: string[];
+    /** Model of the node embeddings: vectors of two models cannot be mixed. */
+    embeddingModel?: string;
   };
 }
 
@@ -244,6 +246,16 @@ export interface CausalQueryResult {
   targetNodeId?: string;
   results: CausalNode[];
   paths?: string[][];
+  /** Relation types and confidence threshold the query followed. */
+  relations: RelationType[];
+  minConfidence: number;
+  /** Per path (same order as paths): relations per step and chained polarity. */
+  pathPolarities?: Array<'positive' | 'negative' | 'unknown' | 'mixed'>;
+  pathSteps?: Array<Array<{ from: string; to: string; relations: RelationType[] }>>;
+  /** Net effect of source on target over all paths found. */
+  netPolarity?: 'positive' | 'negative' | 'unknown' | 'mixed';
+  /** True when the path search stopped at its limit. */
+  truncated?: boolean;
 }
 
 /**

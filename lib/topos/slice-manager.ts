@@ -3,7 +3,6 @@
 
 import type {
   CausalNode,
-  CausalEdge,
   ToposSlice,
   SliceMorphism,
   SliceFunctor,
@@ -227,6 +226,11 @@ export class SliceManager {
    * Compute similarity between two node features
    */
   private computeFeatureSimilarity(f1: NodeFeature, f2: NodeFeature): number {
+    // An isolated node has no structural role to compare: matching degree 0
+    // and "not a hub/source/sink" would otherwise score two unrelated
+    // isolated nodes 0.6 and report them as analogous.
+    if (f1.totalDegree === 0 || f2.totalDegree === 0) return 0;
+
     // Degree similarity
     const maxDegree = Math.max(f1.totalDegree, f2.totalDegree, 1);
     const degreeSim = 1 - Math.abs(f1.totalDegree - f2.totalDegree) / maxDegree;
@@ -241,19 +245,21 @@ export class SliceManager {
     const allInTypes = new Set([...f1.inRelationTypes.keys(), ...f2.inRelationTypes.keys()]);
     const allOutTypes = new Set([...f1.outRelationTypes.keys(), ...f2.outRelationTypes.keys()]);
 
-    let inTypeSim = 0;
+    // Average over the directions where either node has edges: two sources
+    // with identical outgoing types should not lose half their score because
+    // neither has incoming edges.
+    const directionSims: number[] = [];
     if (allInTypes.size > 0) {
       const sharedIn = [...f1.inRelationTypes.keys()].filter((t) => f2.inRelationTypes.has(t)).length;
-      inTypeSim = sharedIn / allInTypes.size;
+      directionSims.push(sharedIn / allInTypes.size);
     }
-
-    let outTypeSim = 0;
     if (allOutTypes.size > 0) {
       const sharedOut = [...f1.outRelationTypes.keys()].filter((t) => f2.outRelationTypes.has(t)).length;
-      outTypeSim = sharedOut / allOutTypes.size;
+      directionSims.push(sharedOut / allOutTypes.size);
     }
-
-    const typeSim = (inTypeSim + outTypeSim) / 2;
+    const typeSim = directionSims.length > 0
+      ? directionSims.reduce((sum, v) => sum + v, 0) / directionSims.length
+      : 0;
 
     // Weighted combination
     return 0.3 * degreeSim + 0.3 * roleSim + 0.4 * typeSim;

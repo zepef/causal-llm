@@ -4,7 +4,7 @@ import { useState, useMemo } from 'react';
 import { useGraphStore } from '@/stores/graphStore';
 import { usePipelineStore } from '@/stores/pipelineStore';
 import { createSliceManager } from '@/lib/topos/slice-manager';
-import type { CausalNode, CausalEdge, CrossDomainAnalogy, SliceFunctor } from '@/types/graph';
+import type { CausalNode, CausalEdge, CrossDomainAnalogy } from '@/types/graph';
 
 interface DomainSlice {
   id: string;

@@ -426,8 +426,6 @@ export function prepareEmbeddingsForTransformer(
   const nodeIndex = builder.getNodeIndex();
 
   for (const [nodeId, embedding] of nodeEmbeddings) {
-    // Get structural features
-    const _clustering = builder.computeClusteringCoefficient(nodeId);
     const idx = nodeIndex.get(nodeId) ?? 0;
 
     // Positional encoding based on node index

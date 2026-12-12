@@ -86,10 +86,8 @@ export function ExportImport() {
       const content = await file.text();
 
       if (file.name.endsWith('.json')) {
+        // Throws on a malformed file, before the current pipeline is reset
         const data = parseImportedJson(content);
-        if (!data) {
-          throw new Error('Invalid JSON format');
-        }
 
         // Reset and import
         resetPipeline();

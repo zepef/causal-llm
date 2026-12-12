@@ -1,11 +1,8 @@
 'use client';
 
 import { useState, useRef, useCallback } from 'react';
-import { useGraphStore } from '@/stores/graphStore';
-import { useEmbeddingStore } from '@/stores/embeddingStore';
+import { applyImport, importNotes, type ImportedGraph, type ImportMode } from '@/lib/graph/import';
 import type { SerializedGraph, CausalNode, CausalEdge, RelationType, NodeType } from '@/types/graph';
-
-type ImportMode = 'replace' | 'merge';
 
 const VALID_RELATION_TYPES: RelationType[] = [
   'causes', 'enables', 'prevents', 'increases', 'decreases',
@@ -15,61 +12,34 @@ const VALID_RELATION_TYPES: RelationType[] = [
 
 const VALID_NODE_TYPES: NodeType[] = ['concept', 'topic', 'question', 'statement'];
 
-export function GraphImport() {
+interface GraphImportProps {
+  /** Called when a merge added vectors that the current 3D projection lacks. */
+  onNeedsProjection?: () => void;
+}
+
+export function GraphImport({ onNeedsProjection }: GraphImportProps) {
   const [isImporting, setIsImporting] = useState(false);
-  const [importMode, setImportMode] = useState<ImportMode>('replace');
+  // Merge by default: replacing discards the graph on screen
+  const [importMode, setImportMode] = useState<ImportMode>('merge');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadGraph = useGraphStore((state) => state.loadGraph);
-  const mergeGraph = useGraphStore((state) => state.mergeGraph);
-  const setEmbeddings = useEmbeddingStore((state) => state.setEmbeddings);
-  const setUMAP3D = useEmbeddingStore((state) => state.setUMAP3D);
+  const handleImport = useCallback((file: ImportedGraph) => {
+    const summary = applyImport(file, importMode, (current) =>
+      window.confirm(`Replace the current graph (${current} nodes) with the imported file? The current graph will be lost.`)
+    );
+    if (!summary) return;
 
-  const handleImport = useCallback((nodes: CausalNode[], edges: CausalEdge[]) => {
-    if (importMode === 'replace') {
-      loadGraph({ nodes, edges });
-    } else {
-      mergeGraph({ nodes, edges });
-    }
-
-    // Extract and store embeddings/projections if present
-    const embeddingsList: Array<{
-      conceptId: string;
-      label: string;
-      domain?: string;
-      vector: number[];
-    }> = [];
-    const projections = new Map<string, [number, number, number]>();
-
-    for (const node of nodes) {
-      if (node.embedding) {
-        embeddingsList.push({
-          conceptId: node.id,
-          label: node.label,
-          domain: node.domain,
-          vector: node.embedding,
-        });
-      }
-      if (node.umap3d) {
-        projections.set(node.id, node.umap3d);
-      }
-    }
-
-    if (embeddingsList.length > 0) {
-      setEmbeddings(embeddingsList);
-    }
-    if (projections.size > 0) {
-      setUMAP3D(projections);
-    }
-
-    setSuccess(`Imported ${nodes.length} nodes and ${edges.length} edges`);
-    setTimeout(() => setSuccess(null), 3000);
-  }, [importMode, loadGraph, mergeGraph, setEmbeddings, setUMAP3D]);
+    const notes = importNotes(summary);
+    setSuccess([`Imported ${summary.nodes} nodes and ${summary.edges} edges`, ...notes].join('. '));
+    setTimeout(() => setSuccess(null), notes.length > 0 ? 10_000 : 3000);
+    // The new vectors have no place in the current projection: compute another
+    if (summary.needsProjection) onNeedsProjection?.();
+  }, [importMode, onNeedsProjection]);
 
   // Parse JSON format (our native format)
-  const parseJSON = useCallback((content: string): { nodes: CausalNode[]; edges: CausalEdge[] } => {
+  const parseJSON = useCallback((content: string): ImportedGraph => {
     const data = JSON.parse(content) as SerializedGraph;
 
     if (!data.nodes || !Array.isArray(data.nodes)) {
@@ -95,10 +65,9 @@ export function GraphImport() {
       metadata: n.metadata,
     }));
 
-    // Validate and normalize edges
-    const nodeIds = new Set(nodes.map(n => n.id));
+    // Edges with unknown ends are dropped, and counted, by applyImport: a merge
+    // may link to nodes already in the graph
     const edges: CausalEdge[] = data.edges
-      .filter(e => nodeIds.has(e.source) && nodeIds.has(e.target))
       .map((e, i) => ({
         id: e.id || `edge_${i}`,
         source: e.source,
@@ -111,7 +80,8 @@ export function GraphImport() {
         metadata: e.metadata,
       }));
 
-    return { nodes, edges };
+    const embeddingModel = data.metadata?.embeddingModel;
+    return { nodes, edges, embeddingModel: typeof embeddingModel === 'string' ? embeddingModel : undefined };
   }, []);
 
   // Parse CSV format (nodes or edges)
@@ -328,17 +298,15 @@ export function GraphImport() {
         const nodes = parseCSV(nodesContent, 'nodes') as CausalNode[];
         const edges = parseCSV(edgesContent, 'edges') as CausalEdge[];
 
-        handleImport(nodes, edges);
+        handleImport({ nodes, edges });
       } else if (files.length === 1) {
         const file = files[0];
         const content = await file.text();
 
         if (file.name.endsWith('.json')) {
-          const { nodes, edges } = parseJSON(content);
-          handleImport(nodes, edges);
+          handleImport(parseJSON(content));
         } else if (file.name.endsWith('.graphml') || file.name.endsWith('.xml')) {
-          const { nodes, edges } = parseGraphML(content);
-          handleImport(nodes, edges);
+          handleImport(parseGraphML(content));
         } else if (file.name.endsWith('.csv')) {
           throw new Error('For CSV import, please select both nodes and edges CSV files');
         } else {

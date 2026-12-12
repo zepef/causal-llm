@@ -2,18 +2,25 @@
 // Configured for causal knowledge extraction
 
 import Anthropic from '@anthropic-ai/sdk';
+import { serverApiKeyAllowed } from '@/lib/auth/access';
+import type { z } from 'zod';
+import { LlmOutputError, MissingApiKeyError } from './errors';
 import { DEFAULT_MAX_TOKENS, DEFAULT_MODEL } from './models';
 
-// Create an Anthropic client with optional API key
-// Falls back to ANTHROPIC_API_KEY environment variable if not provided
-export function createAnthropicClient(apiKey?: string): Anthropic {
-  return new Anthropic({
-    apiKey: apiKey || process.env.ANTHROPIC_API_KEY,
-  });
+/**
+ * The caller's key if given; otherwise the server's ANTHROPIC_API_KEY, but
+ * only where serverApiKeyAllowed() (authenticated deployment or `next dev`).
+ */
+export function resolveApiKey(clientKey?: string): string {
+  if (clientKey) return clientKey;
+  const serverKey = process.env.ANTHROPIC_API_KEY;
+  if (serverKey && serverApiKeyAllowed()) return serverKey;
+  throw new MissingApiKeyError();
 }
 
-// Default client using environment variable
-const anthropic = createAnthropicClient();
+export function createAnthropicClient(apiKey?: string): Anthropic {
+  return new Anthropic({ apiKey: resolveApiKey(apiKey) });
+}
 
 // Rate limiting configuration
 const RATE_LIMIT = {
@@ -53,6 +60,8 @@ export interface CreateMessageOptions {
   maxTokens?: number;
   systemPrompt?: string;
   apiKey?: string;
+  /** Aborts the upstream call, e.g. the route's request.signal when the client stops. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -72,10 +81,10 @@ export async function createMessage(
     maxTokens = DEFAULT_MAX_TOKENS,
     systemPrompt,
     apiKey,
+    signal,
   } = options;
 
-  // Use provided API key or default client
-  const client = apiKey ? createAnthropicClient(apiKey) : anthropic;
+  const client = createAnthropicClient(apiKey);
 
   const response = await client.messages.create({
     model,
@@ -87,51 +96,63 @@ export async function createMessage(
         content: prompt,
       },
     ],
-  });
+  }, { signal });
 
   if (response.stop_reason === 'refusal') {
-    throw new Error(`Model ${model} declined the request (stop_reason: refusal)`);
+    throw new LlmOutputError(`model ${model} declined the request (stop_reason: refusal)`);
   }
   if (response.stop_reason === 'max_tokens') {
-    throw new Error(
-      `Response truncated at max_tokens=${maxTokens}; raise "Max Tokens" in Settings`
+    throw new LlmOutputError(
+      `response truncated at max_tokens=${maxTokens}; raise "Max Tokens" in Settings`
     );
   }
 
-  // Extract text content from response
+  // A response can begin with thinking blocks: read the answer by type
   const textContent = response.content.find((block) => block.type === 'text');
   if (!textContent || textContent.type !== 'text') {
-    throw new Error('No text content in response');
+    throw new LlmOutputError('the response contained no text');
   }
 
   return textContent.text;
 }
 
 /**
- * Parse JSON from Claude's response, handling markdown code blocks
+ * Parse JSON from Claude's response, handling markdown code blocks and text
+ * around the JSON object.
  */
-export function parseJsonResponse<T>(response: string): T {
-  // Try to extract JSON from markdown code blocks
-  const jsonMatch = response.match(/```(?:json)?\s*([\s\S]*?)```/);
-  const jsonStr = jsonMatch ? jsonMatch[1].trim() : response.trim();
+export function parseJsonResponse(response: string): unknown {
+  const fenced = response.match(/```(?:json)?\s*([\s\S]*?)```/);
+  const candidates = [fenced?.[1], response];
+  const first = response.indexOf('{');
+  const last = response.lastIndexOf('}');
+  if (first !== -1 && last > first) candidates.push(response.slice(first, last + 1));
 
-  try {
-    return JSON.parse(jsonStr) as T;
-  } catch (error) {
-    throw new Error(`Failed to parse JSON response: ${error}`);
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      return JSON.parse(candidate.trim());
+    } catch {
+      // try the next candidate
+    }
   }
+  throw new LlmOutputError('the response was not valid JSON');
 }
 
 /**
- * Create a message and parse JSON response
+ * Create a message, parse its JSON and validate it against a schema, so a
+ * malformed answer fails here instead of deep in the client.
  */
 export async function createJsonMessage<T>(
   prompt: string,
+  schema: z.ZodType<T>,
   options: CreateMessageOptions = {}
 ): Promise<T> {
   const response = await createMessage(prompt, options);
-  return parseJsonResponse<T>(response);
+  const parsed = schema.safeParse(parseJsonResponse(response));
+  if (!parsed.success) {
+    throw new LlmOutputError(
+      `the response did not match the expected format (${parsed.error.issues[0]?.path.join('.') || 'root'})`
+    );
+  }
+  return parsed.data;
 }
-
-// Export the client for direct use if needed
-export { anthropic };
